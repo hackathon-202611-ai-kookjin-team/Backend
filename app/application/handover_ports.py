@@ -344,3 +344,12 @@ class HandoverDemoSource(Protocol):
     """시연 데이터. 파일이 없으면 None."""
 
     def load(self) -> HandoverDemoPack | None: ...
+
+
+# ── HWPX 내보내기 ─────────────────────────────────────────────────────────
+
+
+class HandoverExporter(Protocol):
+    """블록 목록 → HWPX 바이트. 엔진 없으면 `ExportUnavailableError`, 실패·타임아웃이면 `ExportFailedError`."""
+
+    async def export_hwpx(self, blocks: list[dict[str, object]]) -> bytes: ...
