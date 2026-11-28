@@ -567,10 +567,8 @@ class HandoverService:
         else:
             basis_question = None
         head = sentence.text if len(sentence.text) <= 30 else sentence.text[:30] + "…"
-        fallback_prompt = (
-            f"'{head}'에 대해 조금 더 구체적으로 들려주실 수 있을까요?"
-            + (f" ({note.strip()})" if note.strip() else "")
-        )
+        note_suffix = f" ({note.strip()})" if note.strip() else ""
+        fallback_prompt = f"'{head}'에 대해 조금 더 구체적으로 들려주실 수 있을까요?{note_suffix}"
         if basis_question is None:
             prompt = fallback_prompt
             quote = ""

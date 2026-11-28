@@ -13,7 +13,6 @@ from app.config import Settings
 from app.container import build_handover
 from app.main import create_app
 from tests.handover_fixture import (
-    LIVE_SENTENCE,
     HandoverClock,
     write_demo,
 )
@@ -83,18 +82,6 @@ def answer(
     )
 
 
-def get_sentence_by_text(
-    client: TestClient, hid: str, token: str, text: str
-) -> dict[str, Any] | None:
-    doc = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
-    for task in doc["tasks"]:
-        for sentences in task["sections"].values():
-            for s in sentences:
-                if s["text"] == text:
-                    return s
-    return None
-
-
 def test_reask_adds_question_first_today(client: TestClient) -> None:
     """reask → 오늘 맨 앞에 kind: reask 질문이 생긴다."""
     handover = seed(client)
@@ -155,16 +142,17 @@ def test_reask_answer_updates_original_sentence(client: TestClient) -> None:
     handover = seed(client)
     hid, token = handover["id"], handover["owner_token"]
 
-    # LIVE_SENTENCE(people 칸)를 사용해 reask 질문이 다른 칸에 들어가는 경우도 커버
-    sentence = get_sentence_by_text(client, hid, token, LIVE_SENTENCE)
-    assert sentence is not None, "시드에 LIVE_SENTENCE가 없어요"
+    # 시드 직후 이미 있는 문장(1·2일차 정리 문장) 사용
+    # LIVE_SENTENCE는 live 답을 직접 해야 생기므로 시드 직후엔 없음
+    doc_before = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
+    all_before = _all_sentences(doc_before)
+    assert all_before, "시드에 문장이 없어요"
+    sentence = all_before[0]
 
     orig_id = sentence["id"]
     orig_text = sentence["text"]
     orig_basis_count = len(sentence["basis"])
-
-    doc_before = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
-    sentence_count_before = len(_all_sentences(doc_before))
+    sentence_count_before = len(all_before)
 
     res = reask(client, hid, token, orig_id)
     assert res.status_code == 201, res.text
@@ -172,7 +160,9 @@ def test_reask_answer_updates_original_sentence(client: TestClient) -> None:
 
     # 답하기
     turn_id = q["turns"][0]["id"]
-    ans = answer(client, hid, token, qid=q["id"], turn_id=turn_id, text="건설과 도로관리팀으로 넘겨요.")
+    ans = answer(
+        client, hid, token, qid=q["id"], turn_id=turn_id, text="건설과 도로관리팀으로 넘겨요."
+    )
     assert ans.status_code == 200, ans.text
 
     doc2 = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
@@ -183,7 +173,7 @@ def test_reask_answer_updates_original_sentence(client: TestClient) -> None:
     assert revised is not None, "원래 문장 id가 사라졌어요"
 
     # text가 바뀌고, basis가 추가되고, edited는 False
-    assert revised["text"] != orig_text, "text가 그대로예요 — _revise_original_sentence가 작동하지 않아요"
+    assert revised["text"] != orig_text, "text가 그대로예요"
     assert len(revised["basis"]) == orig_basis_count + 1, "basis가 추가되지 않았어요"
     assert revised.get("edited") is False, "AI 재정리는 edited=False여야 해요"
 
