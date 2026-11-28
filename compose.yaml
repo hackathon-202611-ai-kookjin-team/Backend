@@ -1,0 +1,23 @@
+# 팀 공유용 백엔드. 키는 이 폴더의 .env에서 읽는다(.env는 커밋하지 않는다).
+#   docker compose up -d --build     켜기(코드를 고친 뒤에도 같은 명령)
+#   docker compose logs -f backend   로그
+#   docker compose down              끄기(데이터는 볼륨에 남는다. 지우려면 down -v)
+services:
+  backend:
+    build: .
+    image: seolmyeong-backend
+    env_file: .env
+    environment:
+      SEOLMYEONG_DATA_DIR: /data/store
+      SEOLMYEONG_USAGE_LEDGER_PATH: /data/usage/ledger.jsonl
+      # 측면 휴대폰 QR이 가리킬 프론트엔드 주소. 비우면(기본) 페어링을 요청한 PC 화면의 주소로 자동으로 만든다
+      # — 여러 사람이 각자 https *.ts.net 주소로 프론트를 띄워 이 백엔드에 붙어도 사람마다 맞는 QR이 나온다.
+      SEOLMYEONG_PAIR_URL_BASE: ${SEOLMYEONG_PAIR_URL_BASE:-}
+    ports:
+      - "${SEOLMYEONG_PORT:-8000}:8000"
+    volumes:
+      - seolmyeong-data:/data
+    restart: unless-stopped
+
+volumes:
+  seolmyeong-data:

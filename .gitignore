@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# 환경 변수 (실제 키는 절대 커밋하지 않는다)
+.env
+.env.*
+!.env.example
+
+# OS / 에디터
+.DS_Store
+.idea/
+.vscode/
+
+# 사용량 장부(Anthropic 호출 usage)
+.usage/
+
+# 저장소 스냅샷(세션·과제·프로필·녹음) — 서버를 다시 켜도 이어지게
+.data/

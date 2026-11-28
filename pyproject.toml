@@ -1,0 +1,71 @@
+[project]
+name = "seolmyeong-backend"
+version = "0.1.0"
+description = "설명해봐 — 제출물 기반 구술 이해도 확인 서비스 백엔드"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.4",
+    "python-multipart>=0.0.9",
+    "httpx>=0.27",
+    "pypdf>=5.0",
+    "anthropic",
+    "openai",
+    "pillow>=13.0.0",
+    "pymupdf>=2.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["app/infrastructure/sources/sample_data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF", "ASYNC", "PL"]
+ignore = [
+    "PLR0913",  # 유스케이스 생성자는 포트를 여럿 주입받는다
+    "PLR2004",  # 도메인 상수는 의도가 드러나는 위치에 둔다
+    "E501",     # 줄 길이는 formatter가 맡고, 긴 한국어 문자열(프롬프트·템플릿)은 허용
+    "RUF001",   # 한국어 문자열의 전각 문자 허용
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLR2004", "PLR0915"]  # E2E 테스트는 하나의 이야기로 길게 쓴다
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["app"]
+exclude = ["app/infrastructure/sources/sample_data/"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["pypdf.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# PyMuPDF는 타입 힌트가 일부만 있다: 쪽 처리 모듈에서만 힌트 없는 호출을 허용한다.
+module = ["app.infrastructure.sources.pages.*"]
+disallow_untyped_calls = false
