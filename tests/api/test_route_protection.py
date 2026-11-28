@@ -102,8 +102,28 @@ PUBLIC: set[Route] = {
     ("POST", "/api/assignments/{assignment_id}/submissions"),
     ("GET", "/api/assignments/{assignment_id}/public"),
     ("POST", "/api/pair/{pair_token}"),
+    # 넘겨줘: 만들기·시드(응답에 그 인수인계의 토큰이 실린다)
+    ("POST", "/api/handovers"),
+    ("POST", "/api/demo/handover-seed"),
 }
-TABLE = PROFESSOR | USAGE | MEDIA | SESSION | UPLOAD_TOKEN | PUBLIC
+# 넘겨줘(API.md §8-1): 그 인수인계의 `X-Handover-Token`(또는 `?token=`). 설정과 상관없이 늘 확인한다.
+HANDOVER: set[Route] = {
+    ("GET", "/api/handovers/{handover_id}"),
+    ("PUT", "/api/handovers/{handover_id}/plan"),
+    ("POST", "/api/handovers/{handover_id}/start"),
+    ("GET", "/api/handovers/{handover_id}/today"),
+    ("POST", "/api/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/answer"),
+    ("GET", "/api/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/speech"),
+    ("GET", "/api/handovers/{handover_id}/document"),
+    ("PATCH", "/api/handovers/{handover_id}/document/sentences/{sentence_id}"),
+    ("GET", "/api/handovers/{handover_id}/answers/{answer_id}/audio"),
+    ("POST", "/api/handovers/{handover_id}/approve"),
+    ("POST", "/api/handovers/{handover_id}/demo/next-day"),
+    ("GET", "/api/handovers/{handover_id}/successor/document"),
+    ("POST", "/api/handovers/{handover_id}/successor/ask"),
+    ("GET", "/api/handovers/{handover_id}/successor/asked"),
+}
+TABLE = PROFESSOR | USAGE | MEDIA | SESSION | UPLOAD_TOKEN | PUBLIC | HANDOVER
 STRICT: dict[str, Any] = {"professor_token": "prof-secret", "require_session_token": True}
 PROF = {"Authorization": "Bearer prof-secret"}
 METHODS = {"get", "post", "put", "patch", "delete"}
@@ -128,7 +148,9 @@ def concrete(path: str) -> str:
 def test_every_route_is_in_the_table() -> None:
     with make_client() as client:
         routes = app_routes(client)
-    assert sum(map(len, (PROFESSOR, USAGE, MEDIA, SESSION, UPLOAD_TOKEN, PUBLIC))) == len(TABLE)
+    assert sum(map(len, (PROFESSOR, USAGE, MEDIA, SESSION, UPLOAD_TOKEN, PUBLIC, HANDOVER))) == len(
+        TABLE
+    )
     unlisted = sorted(routes - TABLE)
     assert not unlisted, f"누가 부를 수 있는지 정하지 않은 새 경로: {unlisted}"
     assert not sorted(TABLE - routes), "표에만 있고 앱에는 없는 경로"
@@ -198,6 +220,17 @@ def test_usage_stays_hidden_and_side_frames_use_the_upload_token(strict: TestCli
     with make_client(professor_token="prof-secret", usage_api_enabled=True) as client:
         assert client.get("/api/usage").json()["code"] == "PROFESSOR_UNAUTHORIZED"
         assert client.get("/api/usage", headers=PROF).status_code == 200
+
+
+@pytest.mark.parametrize(("method", "path"), sorted(HANDOVER))
+def test_handover_routes_reject_a_missing_or_wrong_token(method: str, path: str) -> None:
+    """토큰 없음 401(본문을 읽기 전에). 토큰이 있으면 확인을 지나 다른 응답(없는 인수인계 404·본문 422)."""
+    with make_client() as client:
+        denied = client.request(method, concrete(path))
+        assert denied.status_code == 401, (method, path, denied.text)
+        assert denied.json()["code"] == "HANDOVER_UNAUTHORIZED"
+        other = client.request(method, concrete(path), headers={"X-Handover-Token": "nope"})
+        assert other.status_code in (404, 422), (method, path, other.text)
 
 
 @pytest.mark.parametrize(("method", "path"), sorted(PROFESSOR | MEDIA | SESSION | PUBLIC))

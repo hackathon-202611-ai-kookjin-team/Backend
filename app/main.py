@@ -17,6 +17,7 @@ from app.api.routers import (
     assignments,
     courses,
     exam,
+    handovers,
     meta,
     professor,
     recordings,
@@ -76,6 +77,8 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app.include_router(results.professor_router)
     app.include_router(results.student_router)
     app.include_router(courses.router)
+    app.include_router(handovers.public_router)  # 넘겨줘(API.md §8)
+    app.include_router(handovers.router)
     return app
 
 

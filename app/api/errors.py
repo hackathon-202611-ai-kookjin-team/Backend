@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.application import errors as app_errors
 from app.domain import course_notes
 from app.domain import errors as domain_errors
+from app.domain import handover as handover_domain
 from app.domain import recording as recording_domain
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,36 @@ ERROR_SPECS: dict[type[Exception], ErrorSpec] = {
         404, "COURSE_NOT_FOUND", "그 이름의 수업에 낸 과제가 없어요."
     ),
     app_errors.NoteNotFoundError: ErrorSpec(404, "NOTE_NOT_FOUND", "그 노트를 찾을 수 없어요."),
+    # 넘겨줘(API.md §8-8)
+    handover_domain.HandoverUnauthorizedError: ErrorSpec(
+        401, "HANDOVER_UNAUTHORIZED", "인수인계 링크를 다시 확인해 주세요."
+    ),
+    handover_domain.HandoverForbiddenError: ErrorSpec(
+        403, "HANDOVER_FORBIDDEN", "이 인수인계를 열 수 있는 링크가 아니에요."
+    ),
+    handover_domain.DemoOnlyError: ErrorSpec(
+        403, "DEMO_ONLY", "시연용 인수인계에서만 다음 날로 넘길 수 있어요."
+    ),
+    handover_domain.HandoverNotFoundError: ErrorSpec(
+        404, "HANDOVER_NOT_FOUND", "인수인계를 찾을 수 없어요. 링크를 다시 확인해 주세요."
+    ),
+    handover_domain.SentenceNotFoundError: ErrorSpec(
+        404, "SENTENCE_NOT_FOUND", "그 문장을 찾을 수 없어요. 화면을 새로고침해 주세요."
+    ),
+    handover_domain.AlreadyStartedError: ErrorSpec(
+        409, "ALREADY_STARTED", "이미 인터뷰를 시작했어요."
+    ),
+    handover_domain.NotApprovedYetError: ErrorSpec(
+        409, "NOT_APPROVED_YET", "아직 전임자가 확인 중이에요."
+    ),
+    handover_domain.GapsRemainError: ErrorSpec(
+        409, "GAPS_REMAIN", "아직 비어 있는 칸이 있어요. 확인한 뒤 다시 승인해 주세요."
+    ),
+    handover_domain.DepartureTooSoonError: ErrorSpec(422, "DEPARTURE_TOO_SOON", "", True),
+    handover_domain.NoTasksError: ErrorSpec(
+        422, "NO_TASKS", "업무를 하나 이상 넣은 뒤 시작해 주세요."
+    ),
+    handover_domain.InvalidHandoverError: ErrorSpec(422, "VALIDATION_ERROR", "", True),
 }
 
 INTERNAL = ErrorSpec(500, "INTERNAL_ERROR", "서버에서 문제가 생겼어요. 잠시 후 다시 시도해 주세요.")
@@ -250,6 +281,8 @@ async def _handle_known(request: Request, exc: Exception) -> JSONResponse:
     extra: dict[str, object] | None = None
     if isinstance(exc, recording_domain.RecordingOutOfOrderError):
         extra = {"expected_seq": exc.expected_seq}  # 화면이 이 번호부터 다시 보낸다
+    if isinstance(exc, handover_domain.GapsRemainError):
+        extra = {"gaps": exc.gaps}  # 업무 id → 빈 칸(화면이 경고에 쓴다)
     response = problem(
         request, status=spec.status, code=spec.code, message=message, detail=detail, extra=extra
     )

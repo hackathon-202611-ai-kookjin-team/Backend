@@ -1,0 +1,533 @@
+"""넘겨줘 경로(API.md §8). 토큰은 `X-Handover-Token`(헤더를 못 싣는 `<img>`·`<audio>`는 `?token=`).
+
+토큰 확인은 유스케이스(`HandoverService.owner`·`successor`)가 한다: 토큰 없음 401, 다른 토큰·후임자 토큰으로
+전임자 경로 403, 후임자 경로는 승인 전 409. 조회 응답에는 토큰이 늘 null이고, 만들기·시드 응답에만 실린다.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
+
+from app.api import schemas_handover as s
+from app.api.deps import ContainerDep, read_audio, read_limited
+from app.application.errors import InvalidSourceError
+from app.application.handover_ports import StoredFile
+from app.application.use_cases.handover import (
+    AnswerCommand,
+    AnswerResult,
+    AskResult,
+    CreateHandoverCommand,
+    HandoverService,
+    NewDocument,
+)
+from app.domain.handover import (
+    MINUTES_PER_QUESTION,
+    SECTIONS,
+    DocumentKind,
+    Handover,
+    HandoverQuestion,
+    HandoverSentence,
+    HandoverUnauthorizedError,
+    SentenceBasis,
+    Turn,
+)
+
+TOKEN_HEADER = "X-Handover-Token"
+TOKEN_QUERY = "token"
+
+
+def _token(request: Request) -> str | None:
+    return request.headers.get(TOKEN_HEADER) or request.query_params.get(TOKEN_QUERY)
+
+
+def require_handover_token(request: Request) -> None:
+    """토큰이 아예 없으면 본문을 읽기 전에 401. 누구의 토큰인지는 유스케이스가 가린다."""
+    if not _token(request):
+        raise HandoverUnauthorizedError("토큰이 없습니다")
+
+
+# 누구나: 만들기·시드(응답에 토큰이 실린다)
+public_router = APIRouter(prefix="/api", tags=["handover"])
+# 그 인수인계의 토큰(전임자·후임자)이 있어야 하는 경로
+router = APIRouter(prefix="/api", tags=["handover"], dependencies=[Depends(require_handover_token)])
+
+
+# ── 매퍼 ──────────────────────────────────────────────────────────────────
+
+
+def handover_out(
+    service: HandoverService, handover: Handover, *, reveal_tokens: bool = False
+) -> s.HandoverOut:
+    today = service.today(handover)
+    plan = handover.plan(today)
+    out = s.HandoverOut(
+        id=handover.id,
+        title=handover.title,
+        owner_name=handover.owner_name,
+        departure_date=handover.departure_date,
+        complete_by=handover.complete_by,
+        today=today,
+        day_index=handover.day_index(today),
+        phase=handover.phase(today).value,
+        demo=handover.demo,
+        documents=[
+            s.HandoverDocumentOut(
+                id=d.id, name=d.name, kind=d.kind.value, pages=d.pages, status=d.status.value
+            )
+            for d in handover.documents
+        ],
+        tasks_status=handover.tasks_status.value,
+        tasks=[
+            s.HandoverTaskOut(
+                id=t.id,
+                name=t.name,
+                order=t.order,
+                source=t.source.value,
+                progress=handover.progress(t.id),
+            )
+            for t in handover.ordered_tasks()
+        ],
+        plan=s.PlanOut(
+            questions_per_day=plan.questions_per_day,
+            suggested_per_day=plan.suggested_per_day,
+            total_questions=plan.total_questions,
+            answered=plan.answered,
+            days=plan.days,
+            finish_date=plan.finish_date,
+        ),
+        progress=handover.progress(),
+        approved_at=handover.approved_at,
+        created_at=handover.created_at,
+    )
+    if reveal_tokens:
+        out = out.model_copy(
+            update={
+                "owner_token": handover.owner_token,
+                "successor_token": handover.successor_token,
+                "successor_url": f"/handover/{handover.id}/successor?token={handover.successor_token}",
+            }
+        )
+    return out
+
+
+def turn_out(handover: Handover, question: HandoverQuestion, turn: Turn) -> s.TurnOut:
+    return s.TurnOut(
+        id=turn.id,
+        kind=turn.kind.value,
+        prompt=turn.prompt,
+        quote=turn.quote,
+        status="answered" if turn.answered else "pending",
+        transcript=turn.transcript,
+        speech_url=f"/api/handovers/{handover.id}/questions/{question.id}/turns/{turn.id}/speech",
+    )
+
+
+def question_out(handover: Handover, question: HandoverQuestion) -> s.TodayQuestionOut:
+    task = handover.task(question.task_id)
+    anchor = question.anchor
+    return s.TodayQuestionOut(
+        id=question.id,
+        task_id=question.task_id,
+        task_name=task.name if task else "",
+        kind=question.kind.value,
+        status=question.status.value,
+        scheduled_date=question.scheduled_date,
+        anchor=s.AnchorOut(
+            document_id=anchor.document_id,
+            page=anchor.page,
+            block=anchor.block,
+            box=list(anchor.box) if anchor.box else None,
+            label=anchor.label,
+            excerpt=anchor.excerpt,
+        )
+        if anchor is not None
+        else None,
+        turns=[turn_out(handover, question, t) for t in question.turns],
+    )
+
+
+def basis_out(basis: SentenceBasis) -> s.BasisOut:
+    return s.BasisOut(
+        answer_id=basis.answer_id,
+        question_id=basis.question_id,
+        turn_id=basis.turn_id,
+        quote=basis.quote,
+        start_ms=basis.start_ms,
+        end_ms=basis.end_ms,
+    )
+
+
+def sentence_out(sentence: HandoverSentence, today: date) -> s.SentenceOut:
+    return s.SentenceOut(
+        id=sentence.id,
+        text=sentence.text,
+        basis=[basis_out(b) for b in sentence.basis],
+        edited=sentence.edited,
+        original_text=sentence.original_text,
+        raw=sentence.raw,
+        masked=sentence.masked,
+        pii_check=sentence.pii_check,
+        changed_after_approval=sentence.changed_after_approval,
+        added_on=sentence.added_on,
+        is_new_today=sentence.added_on == today,
+    )
+
+
+def document_out(service: HandoverService, handover: Handover) -> s.HandoverDocumentViewOut:
+    today = service.today(handover)
+    tasks = []
+    for task in handover.ordered_tasks():
+        mine = handover.task_sentences(task.id)
+        cells = {
+            section.value: [sentence_out(x, today) for x in mine if x.section is section]
+            for section in SECTIONS
+        }
+        tasks.append(
+            s.DocumentTaskOut(
+                task_id=task.id,
+                name=task.name,
+                progress=handover.progress(task.id),
+                sections=s.SectionsOut(**cells),
+                gaps=[g.value for g in handover.gaps(task.id)],
+            )
+        )
+    return s.HandoverDocumentViewOut(
+        handover_id=handover.id,
+        today=today,
+        progress=handover.progress(),
+        approved_at=handover.approved_at,
+        tasks=tasks,
+    )
+
+
+def successor_document_out(service: HandoverService, handover: Handover) -> s.SuccessorDocumentOut:
+    """§8-5와 같은 모양에서 `original_text`와 `approval_notes`를 뺀다."""
+    full = document_out(service, handover)
+    drop = {"original_text"}
+    tasks = [
+        s.SuccessorDocumentTaskOut(
+            task_id=t.task_id,
+            name=t.name,
+            progress=t.progress,
+            gaps=t.gaps,
+            sections=s.SuccessorSectionsOut(
+                **{
+                    section.value: [
+                        s.SuccessorSentenceOut(**x.model_dump(exclude=drop))
+                        for x in getattr(t.sections, section.value)
+                    ]
+                    for section in SECTIONS
+                }
+            ),
+        )
+        for t in full.tasks
+    ]
+    return s.SuccessorDocumentOut(
+        handover_id=full.handover_id,
+        today=full.today,
+        progress=full.progress,
+        approved_at=full.approved_at,
+        tasks=tasks,
+    )
+
+
+def answer_out(result: AnswerResult) -> s.AnswerOut:
+    handover, question, answer = result.handover, result.question, result.answer
+    changes = answer.changes
+    return s.AnswerOut(
+        question_id=question.id,
+        turn_id=answer.turn_id,
+        answer_id=answer.id,
+        transcript=answer.transcript,
+        next_turn=turn_out(handover, question, result.next_turn) if result.next_turn else None,
+        question_done=question.is_done,
+        document_changes=s.DocumentChangesOut(
+            task_id=changes.task_id,
+            added=list(changes.added),
+            updated=list(changes.updated),
+            dropped=changes.dropped,
+            raw=changes.raw,
+        )
+        if changes is not None
+        else None,
+        progress=handover.progress(),
+    )
+
+
+def ask_out(result: AskResult) -> s.SuccessorAskOut:
+    ask = result.ask
+    return s.SuccessorAskOut(
+        status=ask.status.value,
+        answer=ask.answer,
+        sentences=list(ask.sentence_ids),
+        basis=[
+            s.AskBasisOut(
+                answer_id=b.answer_id, quote=b.quote, start_ms=b.start_ms, end_ms=b.end_ms
+            )
+            for b in result.basis
+        ],
+        forwarded_question_id=ask.forwarded_question_id,
+    )
+
+
+# ── 시작 설정 ─────────────────────────────────────────────────────────────
+
+
+def _parse_task_names(raw: str | None) -> tuple[str, ...]:
+    if raw is None or not raw.strip():
+        return ()
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise _invalid("task_names", "JSON 문자열 배열이어야 합니다") from exc
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise _invalid("task_names", "JSON 문자열 배열이어야 합니다")
+    return tuple(value)
+
+
+def _invalid(field: str, message: str) -> RequestValidationError:
+    return RequestValidationError([{"loc": ["body", field], "msg": message, "type": "value_error"}])
+
+
+@public_router.post("/handovers", response_model=s.HandoverOut, status_code=201)
+async def create_handover(
+    *,
+    container: ContainerDep,
+    title: Annotated[str, Form(max_length=100)],
+    owner_name: Annotated[str, Form()],
+    departure_date: Annotated[date, Form()],
+    files: Annotated[list[UploadFile] | None, File()] = None,
+    kinds: Annotated[list[str] | None, Form()] = None,
+    task_names: Annotated[str | None, Form(description="JSON 문자열 배열")] = None,
+) -> s.HandoverOut:
+    """인수인계를 만든다. 응답에만 `owner_token`·`successor_token`·`successor_url`이 실린다."""
+    uploads = files or []
+    kind_values = kinds or []
+    documents = []
+    for i, upload in enumerate(uploads):
+        raw_kind = kind_values[i] if i < len(kind_values) and kind_values[i] else "other"
+        try:
+            kind = DocumentKind(raw_kind)
+        except ValueError as exc:
+            raise _invalid("kinds", f"알 수 없는 문서 종류예요({raw_kind})") from exc
+        content = await read_limited(
+            upload, container.settings.max_upload_bytes, InvalidSourceError
+        )
+        documents.append(
+            NewDocument(
+                name=upload.filename or f"문서{i + 1}",
+                kind=kind,
+                content=content,
+                content_type=upload.content_type or "application/octet-stream",
+            )
+        )
+    service = container.handover
+    handover = await service.create(
+        CreateHandoverCommand(
+            title=title,
+            owner_name=owner_name,
+            departure_date=departure_date,
+            documents=tuple(documents),
+            task_names=_parse_task_names(task_names),
+        )
+    )
+    return handover_out(service, handover, reveal_tokens=True)
+
+
+@router.get("/handovers/{handover_id}", response_model=s.HandoverOut)
+async def get_handover(
+    handover_id: str, request: Request, container: ContainerDep
+) -> s.HandoverOut:
+    service = container.handover
+    return handover_out(service, service.owner(handover_id, _token(request)))
+
+
+@router.put("/handovers/{handover_id}/plan", response_model=s.HandoverOut)
+async def put_plan(
+    handover_id: str, body: s.PlanIn, request: Request, container: ContainerDep
+) -> s.HandoverOut:
+    service = container.handover
+    handover = service.change_plan(handover_id, _token(request), body.questions_per_day)
+    return handover_out(service, handover)
+
+
+@router.post("/handovers/{handover_id}/start", response_model=s.HandoverOut)
+async def start_handover(
+    handover_id: str, request: Request, container: ContainerDep
+) -> s.HandoverOut:
+    """업무마다 다섯 유형으로 질문을 만들고 날짜별로 나눈다(다 만들 때까지 기다린다)."""
+    service = container.handover
+    return handover_out(service, await service.start(handover_id, _token(request)))
+
+
+# ── 오늘의 질문 ───────────────────────────────────────────────────────────
+
+
+@router.get("/handovers/{handover_id}/today", response_model=s.TodayOut)
+async def get_today(handover_id: str, request: Request, container: ContainerDep) -> s.TodayOut:
+    service = container.handover
+    handover, questions = service.today_questions(handover_id, _token(request))
+    today = service.today(handover)
+    return s.TodayOut(
+        today=today,
+        day_index=handover.day_index(today),
+        estimated_minutes=MINUTES_PER_QUESTION * len(questions),
+        done=sum(1 for q in questions if q.is_done),
+        total=len(questions),
+        questions=[question_out(handover, q) for q in questions],
+    )
+
+
+@router.post(
+    "/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/answer",
+    response_model=s.AnswerOut,
+)
+async def answer_turn(
+    *,
+    handover_id: str,
+    question_id: str,
+    turn_id: str,
+    request: Request,
+    container: ContainerDep,
+    audio: Annotated[UploadFile | None, File()] = None,
+    transcript: Annotated[str | None, Form()] = None,
+    device_transcript: Annotated[str | None, Form()] = None,
+    client_attempt_id: Annotated[str | None, Form()] = None,
+    duration_sec: Annotated[float | None, Form(ge=0)] = None,
+) -> s.AnswerOut:
+    """타자 답(`transcript`)은 늘 허용. 녹음이면 아직 서버 인식이 없어 `device_transcript`를 쓴다."""
+    clip = await read_audio(audio, container.settings.max_audio_bytes)
+    result = await container.handover.answer(
+        AnswerCommand(
+            handover_id=handover_id,
+            question_id=question_id,
+            turn_id=turn_id,
+            token=_token(request),
+            transcript=transcript,
+            audio=StoredFile(clip.content, clip.filename, clip.content_type) if clip else None,
+            device_transcript=device_transcript,
+            duration_sec=duration_sec,
+            client_attempt_id=client_attempt_id or None,
+        )
+    )
+    return answer_out(result)
+
+
+@router.get("/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/speech")
+async def get_speech(
+    handover_id: str, question_id: str, turn_id: str, request: Request, container: ContainerDep
+) -> Response:
+    """질문 읽어 주기 — 아직 없다(늘 404 `SPEECH_NOT_AVAILABLE`, 화면은 글로 진행)."""
+    container.handover.speech(handover_id, _token(request), question_id, turn_id)
+
+
+# ── 인수인계서 ────────────────────────────────────────────────────────────
+
+
+@router.get("/handovers/{handover_id}/document", response_model=s.HandoverDocumentViewOut)
+async def get_document(
+    handover_id: str, request: Request, container: ContainerDep
+) -> s.HandoverDocumentViewOut:
+    service = container.handover
+    return document_out(service, service.document(handover_id, _token(request)))
+
+
+@router.patch(
+    "/handovers/{handover_id}/document/sentences/{sentence_id}",
+    response_model=s.SentenceOut,
+    responses={204: {"description": "빈 글이라 문장을 지웠다"}},
+)
+async def patch_sentence(
+    handover_id: str,
+    sentence_id: str,
+    body: s.SentenceEditIn,
+    request: Request,
+    container: ContainerDep,
+) -> s.SentenceOut | Response:
+    service = container.handover
+    token = _token(request)
+    sentence = service.edit_sentence(handover_id, token, sentence_id, body.text)
+    if sentence is None:
+        return Response(status_code=204)
+    handover = service.document(handover_id, token)
+    return sentence_out(sentence, service.today(handover))
+
+
+@router.get("/handovers/{handover_id}/answers/{answer_id}/audio")
+async def get_answer_audio(
+    handover_id: str, answer_id: str, request: Request, container: ContainerDep
+) -> Response:
+    """녹음 듣기. 전임자·후임자(승인 뒤) 토큰 모두. 타자 답이면 404 `AUDIO_NOT_FOUND`."""
+    clip = container.handover.audio(handover_id, _token(request), answer_id)
+    return Response(content=clip.content, media_type=clip.content_type)
+
+
+@router.post("/handovers/{handover_id}/approve", response_model=s.HandoverOut)
+async def approve_handover(
+    handover_id: str, request: Request, container: ContainerDep, body: s.ApproveIn | None = None
+) -> s.HandoverOut:
+    service = container.handover
+    accept = body.accept_gaps if body is not None else False
+    return handover_out(service, service.approve(handover_id, _token(request), accept_gaps=accept))
+
+
+# ── 시연 ──────────────────────────────────────────────────────────────────
+
+
+@public_router.post("/demo/handover-seed", response_model=s.HandoverOut, status_code=201)
+async def seed_handover(
+    container: ContainerDep,
+    response: Response,
+    reset: Annotated[bool, Query(description="true면 시드가 만든 인수인계만 바꿔 끼운다")] = False,
+) -> s.HandoverOut:
+    """시연 인수인계(1·2일차 답이 채워진 채, 오늘 = 3일차). 이미 있으면 그대로(200). 토큰 포함."""
+    service = container.handover
+    result = service.seed(reset=reset)
+    if not result.created:
+        response.status_code = 200
+    return handover_out(service, result.handover, reveal_tokens=True)
+
+
+@router.post("/handovers/{handover_id}/demo/next-day", response_model=s.HandoverOut)
+async def next_day(handover_id: str, request: Request, container: ContainerDep) -> s.HandoverOut:
+    service = container.handover
+    return handover_out(service, service.next_day(handover_id, _token(request)))
+
+
+# ── 후임자 ────────────────────────────────────────────────────────────────
+
+
+@router.get("/handovers/{handover_id}/successor/document", response_model=s.SuccessorDocumentOut)
+async def get_successor_document(
+    handover_id: str, request: Request, container: ContainerDep
+) -> s.SuccessorDocumentOut:
+    service = container.handover
+    return successor_document_out(service, service.successor_document(handover_id, _token(request)))
+
+
+@router.post("/handovers/{handover_id}/successor/ask", response_model=s.SuccessorAskOut)
+async def successor_ask(
+    handover_id: str, body: s.SuccessorAskIn, request: Request, container: ContainerDep
+) -> s.SuccessorAskOut:
+    """근거 문장이 있으면 답, 없으면 전임자에게 넘긴다(지어내지 않는다)."""
+    return ask_out(await container.handover.ask(handover_id, _token(request), body.question))
+
+
+@router.get("/handovers/{handover_id}/successor/asked", response_model=list[s.AskedOut])
+async def successor_asked(
+    handover_id: str, request: Request, container: ContainerDep
+) -> list[s.AskedOut]:
+    return [
+        s.AskedOut(
+            question_id=item.ask.forwarded_question_id or "",
+            question=item.ask.question,
+            status="answered" if item.answered else "pending",
+            asked_at=item.ask.asked_at,
+        )
+        for item in container.handover.asked(handover_id, _token(request))
+    ]

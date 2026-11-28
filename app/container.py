@@ -17,6 +17,7 @@ import openai
 from app.application.ports import (
     AiToolkit,
     AnswerEvaluator,
+    Clock,
     FollowUpPolicy,
     GoalDrafter,
     QuestionGenerator,
@@ -46,6 +47,7 @@ from app.application.use_cases.courses import Courses
 from app.application.use_cases.evidence import GetEvidence
 from app.application.use_cases.frames import GetFrame, IngestFrame, ReportScreenSurface
 from app.application.use_cases.get_answer_audio import GetAnswerAudio
+from app.application.use_cases.handover import HandoverService
 from app.application.use_cases.observations import RecordObservations
 from app.application.use_cases.page_image import GetPageImage
 from app.application.use_cases.pairing import CreatePairing, RedeemPairing
@@ -97,6 +99,7 @@ from app.infrastructure.ai.scripted import (
     ScriptedQuestionGenerator,
     ScriptedSpeechTranscriber,
 )
+from app.infrastructure.ai.scripted_handover import HandoverDemoLoader, scripted_handover_ai
 from app.infrastructure.exam_stores import (
     InMemoryFrameStore,
     InMemoryObservationLog,
@@ -118,6 +121,7 @@ from app.infrastructure.file_stores import (
     FileStartRegistry,
     prepare_data_dir,
 )
+from app.infrastructure.handover_store import InMemoryHandoverRepository
 from app.infrastructure.integrity.rules import RuleBasedIntegrityAnalyzer
 from app.infrastructure.integrity.style import RuleBasedStyleDetector
 from app.infrastructure.page_images import InMemoryPageImageStore
@@ -237,6 +241,7 @@ class Container:
     recordings: RecordingService
     http_client: httpx.AsyncClient
     courses: Courses
+    handover: HandoverService  # 넘겨줘(API.md §8)
     warnings: tuple[str, ...] = ()  # 운영자가 알아야 할 설정 문제(/api/health에 그대로 보인다)
 
     async def aclose(self) -> None:
@@ -449,6 +454,19 @@ def build_stores(settings: Settings) -> _Stores:
         speech=InMemorySpeechStore(),
         pairing=InMemoryPairingStore(),
         course_notes=InMemoryCourseNotesRepository(),
+    )
+
+
+def build_handover(clock: Clock | None = None, demo_dir: Path | None = None) -> HandoverService:
+    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). 실제 AI·파일 저장소는 다음 작업에서 끼운다."""
+    demo = HandoverDemoLoader(demo_dir)
+    return HandoverService(
+        repository=InMemoryHandoverRepository(),
+        ai=scripted_handover_ai(demo),
+        demo=demo,
+        clock=clock or SystemClock(),
+        ids=RandomIdGenerator(),
+        tokens=SecureTokenGenerator(),
     )
 
 
@@ -704,5 +722,6 @@ def build_container(settings: Settings) -> Container:
             ids=ids,
             clock=clock,
         ),
+        handover=build_handover(clock),
         warnings=tuple(warnings),
     )
