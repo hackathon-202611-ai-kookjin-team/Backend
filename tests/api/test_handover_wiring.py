@@ -11,6 +11,7 @@ from app.application.handover_ports import HandoverAi
 from app.application.use_cases.handover import HandoverService
 from app.config import Settings
 from app.container import build_handover
+from app.domain.grounding import handover_follow_up_problems, handover_sentence_problems
 from app.infrastructure.ai.handover_fallback import (
     FallbackHandoverSummarizer,
     FallbackInterviewFollowUp,
@@ -66,7 +67,8 @@ def test_with_key_handover_is_live_with_scripted_fallback(tmp_path: Path) -> Non
     assert isinstance(ai.successor, ScriptedSuccessorAnswerer)  # 후임자 답은 아직 대역
     assert isinstance(ai.summarizer._fallback, ScriptedHandoverSummarizer)
     assert ai.summarizer._timeout == 9
-    assert ai.follow_up._validate is None  # 근거 검사 함수 연결 자리
+    assert ai.follow_up._validate is handover_follow_up_problems  # 근거 검사가 연결됨
+    assert ai.summarizer._validate is handover_sentence_problems  # 근거 검사가 연결됨
 
 
 def test_health_shows_handover_ai() -> None:
