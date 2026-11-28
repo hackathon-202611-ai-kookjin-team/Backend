@@ -226,6 +226,11 @@ class HandoverService:
             raise HandoverForbiddenError("후임자 토큰으로는 열 수 없어요")
         return handover
 
+    def _writable(self, handover: Handover) -> None:
+        """발령 뒤(moved) 전임자는 읽기만(§8-2)."""
+        if handover.phase(self.today(handover)) is Phase.MOVED:
+            raise MovedReadOnlyError("발령 뒤에는 인수인계서를 바꿀 수 없어요")
+
     def successor(self, handover_id: str, token: str | None) -> Handover:
         """후임자 경로: 후임자 또는 전임자 토큰, 승인 뒤에만."""
         handover, _ = self._role(handover_id, token)
@@ -336,6 +341,7 @@ class HandoverService:
         reason: str,
     ) -> HandoverQuestion:
         handover = self.owner(handover_id, token)
+        self._writable(handover)
         today = self.today(handover)
         question = handover.skip(question_id, reason, today)
         if reason == "not_applicable":
@@ -365,6 +371,7 @@ class HandoverService:
 
     def change_plan(self, handover_id: str, token: str | None, per_day: int) -> Handover:
         handover = self.owner(handover_id, token)
+        self._writable(handover)
         handover.change_plan(per_day, self.today(handover))
         self._repo.save(handover)
         return handover
@@ -395,8 +402,7 @@ class HandoverService:
     async def answer(self, command: AnswerCommand) -> AnswerResult:
         async with self._lock(command.handover_id):
             handover = self.owner(command.handover_id, command.token)
-            if handover.phase(self.today(handover)) is Phase.MOVED:
-                raise MovedReadOnlyError("발령 뒤에는 답할 수 없어요")
+            self._writable(handover)
             question = handover.question(command.question_id)
             turn = question.turn(command.turn_id)
             if command.client_attempt_id:
@@ -575,8 +581,7 @@ class HandoverService:
     ) -> HandoverSentence | None:
         """직접 고치기. 빈 글이면 그 문장을 지우고 None."""
         handover = self.owner(handover_id, token)
-        if handover.phase(self.today(handover)) is Phase.MOVED:
-            raise MovedReadOnlyError("발령 뒤에는 문장을 고칠 수 없어요")
+        self._writable(handover)
         sentence = handover.sentence(sentence_id)
         cleaned = text.strip()
         if not cleaned:
@@ -596,6 +601,7 @@ class HandoverService:
     ) -> HandoverQuestion:
         """문장을 다시 묻게 한다. AI가 꼬리질문을 만들어 오늘 몫 맨 앞에 넣는다."""
         handover = self.owner(handover_id, token)
+        self._writable(handover)
         sentence = handover.sentence(sentence_id)
         today = self.today(handover)
         # 같은 문장에 이미 열린 reask 질문이 있으면 그 질문을 돌려준다
@@ -674,8 +680,7 @@ class HandoverService:
 
     def approve(self, handover_id: str, token: str | None, *, accept_gaps: bool) -> Handover:
         handover = self.owner(handover_id, token)
-        if handover.phase(self.today(handover)) is Phase.MOVED:
-            raise MovedReadOnlyError("발령 뒤에는 승인할 수 없어요")
+        self._writable(handover)
         handover.approve(accept_gaps=accept_gaps, now=self._clock.now())
         self._repo.save(handover)
         return handover

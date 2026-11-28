@@ -503,13 +503,35 @@ def test_handover_moved_read_only(client: TestClient) -> None:
         "MOVED_READ_ONLY",
     )
 
-    # 후임자 묻기 → MOVED_READ_ONLY가 아닌 다른 오류(NOT_APPROVED_YET 아님, 이미 승인됨)
+    # 나중에(skip) → 409 MOVED_READ_ONLY
+    error(
+        client.post(
+            f"/api/handovers/{hid}/questions/{q['id']}/skip",
+            json={"reason": "later"},
+            headers=auth(owner),
+        ),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 계획 바꾸기(change_plan) → 409 MOVED_READ_ONLY
+    error(
+        client.put(
+            f"/api/handovers/{hid}/plan",
+            json={"questions_per_day": 3},
+            headers=auth(owner),
+        ),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 후임자 묻기 → 200 (승인됨, moved여도 후임자 경로는 열려 있다)
     succ_resp = client.post(
         f"/api/handovers/{hid}/successor/ask",
         json={"question": "절차가 어떻게 되나요?"},
         headers=auth(successor),
     )
-    assert succ_resp.json().get("code") != "MOVED_READ_ONLY"
+    assert succ_resp.status_code == 200
 
 
 def test_seed_reset_replaces_only_the_seeded_handover(client: TestClient) -> None:
