@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.application.handover_ports import (
@@ -354,3 +355,17 @@ def test_follow_up_prompt_carries_spec_6_2() -> None:
         assert phrase in system, phrase
     assert "글자 그대로" in prompts.QUESTIONS_SYSTEM
     assert "글자 그대로" in prompts.SUMMARY_SYSTEM and "~한다" in prompts.SUMMARY_SYSTEM
+
+
+def test_structured_output_schemas_have_no_one_of() -> None:
+    """구조화 출력 스키마에 `oneOf`가 없어야 한다. Claude API가 이 꼴을 400으로 거부한다."""
+    schemas = [
+        prompts.TASKS_SCHEMA,
+        prompts.QUESTIONS_SCHEMA,
+        prompts.FOLLOW_UP_SCHEMA,
+        prompts.SUMMARY_SCHEMA,
+        prompts.SUCCESSOR_SCHEMA,
+    ]
+    for schema in schemas:
+        dumped = json.dumps(schema)
+        assert "oneOf" not in dumped, f"oneOf found in schema: {dumped[:200]}"

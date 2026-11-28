@@ -294,12 +294,7 @@ SUCCESSOR_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "answer": {"type": ["string", "null"]},
-        "sentence_ids": {
-            "oneOf": [
-                {"type": "array", "items": {"type": "string"}},
-                {"type": "null"},
-            ]
-        },
+        "sentence_ids": {"type": ["array", "null"], "items": {"type": "string"}},
     },
     "required": ["answer", "sentence_ids"],
     "additionalProperties": False,
