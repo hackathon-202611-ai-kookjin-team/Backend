@@ -1,0 +1,249 @@
+"""넘겨줘 대역 전환 감싸기: 실제 구현을 시간 제한으로 부르고, 시간 초과·실패·빈 결과면 대본 대역으로.
+
+포트마다 하나씩이다(업무 뽑기·질문 만들기·꼬리질문·정리). 꼬리질문·정리는 근거 검사 함수(`validate`)를
+받는다. 검사에 걸리면 문제 목록을 프롬프트에 넣어 **한 번** 다시 만들고, 또 걸리거나 제한 시간의 절반이
+지났으면 대역으로 넘어간다(SPEC 6-2, 설명해봐 `claude_follow_up.py`와 같은 흐름). 대역으로 넘어가도 화면
+흐름은 같다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from typing import Protocol
+
+from app.application.handover_ports import (
+    HandoverFollowUpDraft,
+    HandoverQuestionDraft,
+    HandoverQuestionWriter,
+    HandoverSummarizer,
+    InterviewFollowUp,
+    InterviewRequest,
+    SentenceDraft,
+    TaskExtractor,
+    UploadedDocument,
+)
+from app.domain.handover import INTERVIEW_KINDS, HandoverDocument, HandoverTask
+from app.infrastructure.ai.claude_handover import (
+    basis_texts,
+    document_texts,
+    follow_up_context,
+    follow_up_problems,
+    sentence_problems,
+)
+
+logger = logging.getLogger(__name__)
+
+FollowUpValidator = Callable[[str, str, str, Sequence[str]], list[str]]
+"""꼬리질문 근거 검사 `(prompt, quote, last_answer, context_texts) -> 문제 목록`(`app/domain/grounding.py`)."""
+SentenceValidator = Callable[[str, Sequence[str], Sequence[str]], list[str]]
+"""정리 문장 하나의 근거 검사 `(text, basis_texts, document_texts) -> 문제 목록`(`app/domain/grounding.py`)."""
+
+MIN_CALL_SEC = 0.5  # 다시 만들 때 남은 시간이 이보다 적어도 이만큼은 준다(바깥 시간 제한이 끊는다)
+
+
+class _RejectedError(Exception):
+    """다시 만들어도 검사에 걸렸다."""
+
+
+class FollowUpDrafter(Protocol):
+    async def propose(
+        self,
+        request: InterviewRequest,
+        problems: Sequence[str] = (),
+        *,
+        timeout_sec: float | None = None,
+    ) -> HandoverFollowUpDraft | None: ...
+
+
+class SummaryDrafter(Protocol):
+    async def propose(
+        self,
+        request: InterviewRequest,
+        problems: Sequence[str] = (),
+        *,
+        timeout_sec: float | None = None,
+    ) -> list[SentenceDraft]: ...
+
+
+def _why(exc: BaseException) -> str:
+    if isinstance(exc, TimeoutError):
+        return "시간 초과"
+    return f"{exc.__class__.__name__}: {exc}"
+
+
+class FallbackTaskExtractor:
+    """`TaskExtractor`: 실제 구현이 시간 안에 업무를 하나라도 내면 그것, 아니면 대역."""
+
+    def __init__(self, live: TaskExtractor, fallback: TaskExtractor, *, timeout_sec: float) -> None:
+        self._live = live
+        self._fallback = fallback
+        self._timeout = timeout_sec
+
+    async def extract(self, documents: Sequence[UploadedDocument]) -> list[str]:
+        try:
+            names = await asyncio.wait_for(self._live.extract(documents), self._timeout)
+        except Exception as exc:
+            logger.warning("넘겨줘 업무 뽑기 실패(%s) → 대본 대역", _why(exc))
+            names = []
+        if names:
+            return names
+        logger.info("넘겨줘 업무 뽑기: 실제 AI가 업무를 내지 않아 대본 대역으로")
+        return await self._fallback.extract(documents)
+
+
+class FallbackQuestionWriter:
+    """`HandoverQuestionWriter`: 실제 구현의 질문을 쓰고, 빠진 (업무, 유형) 자리만 대역 질문으로 채운다.
+
+    실제 구현이 시간 초과·실패·빈 결과면 전부 대역(대역의 day도 그대로). 섞을 때는 day를 지워 유스케이스가
+    날짜를 나누게 한다. 순서는 업무 중요도 → 유형(예외·사람·일정·실수·실무)."""
+
+    def __init__(
+        self,
+        live: HandoverQuestionWriter,
+        fallback: HandoverQuestionWriter,
+        *,
+        timeout_sec: float,
+    ) -> None:
+        self._live = live
+        self._fallback = fallback
+        self._timeout = timeout_sec
+
+    async def write(
+        self, tasks: Sequence[HandoverTask], documents: Sequence[HandoverDocument]
+    ) -> list[HandoverQuestionDraft]:
+        try:
+            drafts = await asyncio.wait_for(self._live.write(tasks, documents), self._timeout)
+        except Exception as exc:
+            logger.warning("넘겨줘 질문 만들기 실패(%s) → 대본 대역", _why(exc))
+            drafts = []
+        if not drafts:
+            return await self._fallback.write(tasks, documents)
+        drafts = [replace(d, day=None) for d in drafts]
+        have = {(d.task_id, d.kind) for d in drafts}
+        missing = {(t.id, k) for t in tasks for k in INTERVIEW_KINDS} - have
+        if missing:
+            logger.info("넘겨줘 질문 만들기: 빠진 %d자리를 대본 대역으로 채움", len(missing))
+            for spare in await self._fallback.write(tasks, documents):
+                key = (spare.task_id, spare.kind)
+                if key in missing:
+                    drafts.append(replace(spare, day=None))
+                    missing.discard(key)
+        rank = {t.id: i for i, t in enumerate(sorted(tasks, key=lambda t: t.order))}
+        kinds = {k: i for i, k in enumerate(INTERVIEW_KINDS)}
+        return sorted(
+            drafts, key=lambda d: (rank.get(d.task_id, len(rank)), kinds.get(d.kind, len(kinds)))
+        )
+
+
+class FallbackInterviewFollowUp:
+    """`InterviewFollowUp`: 실제 꼬리질문 → 기본 검사 + `validate` → 걸리면 한 번 다시 → 그래도면 대역.
+
+    실제 구현이 "더 물을 게 없다"(None)고 하면 그대로 None이다(대역으로 넘어가지 않는다)."""
+
+    def __init__(
+        self,
+        live: FollowUpDrafter,
+        fallback: InterviewFollowUp,
+        *,
+        timeout_sec: float,
+        validate: FollowUpValidator | None = None,
+    ) -> None:
+        self._live = live
+        self._fallback = fallback
+        self._timeout = timeout_sec
+        self._validate = validate
+
+    async def follow_up(self, request: InterviewRequest) -> HandoverFollowUpDraft | None:
+        try:
+            return await asyncio.wait_for(self._attempts(request), self._timeout)
+        except Exception as exc:
+            logger.warning("넘겨줘 꼬리질문 실패(%s) → 대본 대역", _why(exc))
+        return await self._fallback.follow_up(request)
+
+    def problems(self, request: InterviewRequest, draft: HandoverFollowUpDraft) -> list[str]:
+        problems = follow_up_problems(request, draft)
+        if not problems and self._validate is not None:
+            last = request.turns[-1].transcript
+            problems = self._validate(draft.prompt, draft.quote, last, follow_up_context(request))
+        return problems
+
+    async def _attempts(self, request: InterviewRequest) -> HandoverFollowUpDraft | None:
+        started = time.monotonic()
+        problems: list[str] = []
+        for _ in range(2):
+            remaining = self._timeout - (time.monotonic() - started)
+            draft = await self._live.propose(
+                request, problems, timeout_sec=max(remaining, MIN_CALL_SEC)
+            )
+            if draft is None:
+                return None
+            problems = self.problems(request, draft)
+            if not problems:
+                return draft
+            logger.info("넘겨줘 꼬리질문 검사에 걸림: %s", problems)
+            if time.monotonic() - started > self._timeout / 2:
+                break
+        raise _RejectedError("; ".join(problems))
+
+
+class FallbackHandoverSummarizer:
+    """`HandoverSummarizer`: 실제 정리 → 문장마다 기본 검사 + `validate` → 하나라도 걸리면 한 번 다시
+    → 그래도면 대역(대본 문장이나 답 원문 `raw`). 빈 결과도 대역(노하우를 버리지 않는다)."""
+
+    def __init__(
+        self,
+        live: SummaryDrafter,
+        fallback: HandoverSummarizer,
+        *,
+        timeout_sec: float,
+        validate: SentenceValidator | None = None,
+    ) -> None:
+        self._live = live
+        self._fallback = fallback
+        self._timeout = timeout_sec
+        self._validate = validate
+
+    async def summarize(self, request: InterviewRequest) -> list[SentenceDraft]:
+        try:
+            drafts = await asyncio.wait_for(self._attempts(request), self._timeout)
+        except Exception as exc:
+            logger.warning("넘겨줘 정리 실패(%s) → 대본 대역", _why(exc))
+            drafts = []
+        if drafts:
+            return drafts
+        return await self._fallback.summarize(request)
+
+    def problems(self, request: InterviewRequest, drafts: Sequence[SentenceDraft]) -> list[str]:
+        problems: list[str] = []
+        documents = document_texts(request)
+        for draft in drafts:
+            found = sentence_problems(request, draft)
+            if not found and self._validate is not None:
+                found = [
+                    f"문장 '{draft.text}': {p}"
+                    for p in self._validate(draft.text, basis_texts(request, draft), documents)
+                ]
+            problems.extend(found)
+        return problems
+
+    async def _attempts(self, request: InterviewRequest) -> list[SentenceDraft]:
+        started = time.monotonic()
+        problems: list[str] = []
+        for _ in range(2):
+            remaining = self._timeout - (time.monotonic() - started)
+            drafts = await self._live.propose(
+                request, problems, timeout_sec=max(remaining, MIN_CALL_SEC)
+            )
+            if not drafts:
+                return []
+            problems = self.problems(request, drafts)
+            if not problems:
+                return drafts
+            logger.info("넘겨줘 정리 검사에 걸림: %s", problems)
+            if time.monotonic() - started > self._timeout / 2:
+                break
+        raise _RejectedError("; ".join(problems))
