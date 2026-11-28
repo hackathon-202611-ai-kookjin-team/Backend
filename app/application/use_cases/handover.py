@@ -325,6 +325,58 @@ class HandoverService:
             raise PageNotFoundError(f"문서 {document_id} {page}쪽 그림이 보관소에 없습니다")
         return png
 
+    def skip(
+        self,
+        handover_id: str,
+        token: str | None,
+        question_id: str,
+        reason: str,
+    ) -> HandoverQuestion:
+        handover = self.owner(handover_id, token)
+        today = self.today(handover)
+        question = handover.skip(question_id, reason, today)
+        if reason == "not_applicable":
+            task = handover.task(question.task_id)
+            task_name = task.name if task else "이 업무"
+            kind_label = {
+                QuestionKind.EXCEPTION: "예외",
+                QuestionKind.PEOPLE: "관련 담당자",
+                QuestionKind.SCHEDULE: "일정",
+                QuestionKind.MISTAKE: "실수",
+                QuestionKind.PRACTICE: "실무 절차",
+            }.get(question.kind, "관련 사항")
+            sentence_text = f"{task_name}에는 {kind_label}이 없음 (전임자 답)"
+            existing = {(s.section, s.text) for s in handover.task_sentences(question.task_id)}
+            sec = section_for(question.kind)
+            if (sec, sentence_text) not in existing:
+                answer = HandoverAnswer(
+                    id=handover.new_id("a"),
+                    question_id=question.id,
+                    turn_id=question.turns[0].id if question.turns else "",
+                    transcript=sentence_text,
+                    answered_at=self._clock.now(),
+                )
+                handover.answers.append(answer)
+                basis = SentenceBasis(
+                    answer_id=answer.id,
+                    question_id=question.id,
+                    turn_id=answer.turn_id,
+                    quote=sentence_text,
+                )
+                handover.sentences.append(
+                    HandoverSentence(
+                        id=handover.new_id("s"),
+                        task_id=question.task_id,
+                        section=sec,
+                        text=sentence_text,
+                        basis=[basis],
+                        raw=True,
+                        added_on=today,
+                    )
+                )
+        self._repo.save(handover)
+        return question
+
     def change_plan(self, handover_id: str, token: str | None, per_day: int) -> Handover:
         handover = self.owner(handover_id, token)
         handover.change_plan(per_day, self.today(handover))

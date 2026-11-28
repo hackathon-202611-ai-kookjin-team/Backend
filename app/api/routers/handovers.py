@@ -402,6 +402,25 @@ async def start_handover(
 # ── 오늘의 질문 ───────────────────────────────────────────────────────────
 
 
+@router.post(
+    "/handovers/{handover_id}/questions/{question_id}/skip",
+    response_model=s.TodayQuestionOut,
+)
+async def skip_question(
+    handover_id: str,
+    question_id: str,
+    body: s.SkipIn,
+    request: Request,
+    container: ContainerDep,
+) -> s.TodayQuestionOut:
+    service = container.handover
+    token = _token(request)
+    service.skip(handover_id, token, question_id, body.reason)
+    handover = service.owner(handover_id, token)
+    question = handover.question(question_id)
+    return question_out(handover, question)
+
+
 @router.get("/handovers/{handover_id}/today", response_model=s.TodayOut)
 async def get_today(handover_id: str, request: Request, container: ContainerDep) -> s.TodayOut:
     service = container.handover

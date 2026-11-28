@@ -564,6 +564,26 @@ class Handover:
         )
 
     # ── 계획·시작 ──
+    def skip(self, question_id: str, reason: str, today: date) -> HandoverQuestion:
+        """질문을 나중에(skipped) 또는 해당 없음(not_applicable)으로 처리한다."""
+        q = self.question(question_id)
+        if not q.is_open:
+            from app.domain.errors import InvalidTransitionError  # noqa: PLC0415
+            raise InvalidTransitionError("이미 끝난 질문이에요.")
+        if reason == "later":
+            q.status = QuestionStatus.SKIPPED
+            next_day = today + timedelta(days=1)
+            q.scheduled_date = next_day
+            same_orders = [
+                x.order for x in self.questions if x.scheduled_date == next_day and x.id != q.id
+            ]
+            q.order = (min(same_orders) - 1) if same_orders else 0
+        elif reason == "not_applicable":
+            q.status = QuestionStatus.NOT_APPLICABLE
+        else:
+            raise InvalidHandoverError(f"알 수 없는 이유예요: {reason}")
+        return q
+
     def change_plan(self, per_day: int, today: date) -> None:
         """하루 질문 수를 바꾼다. 내일 몫부터 다시 나눈다(오늘 몫은 그대로)."""
         if not MIN_PER_DAY <= per_day <= MAX_PER_DAY:
