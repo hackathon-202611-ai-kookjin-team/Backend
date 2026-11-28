@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+from app.application.ports import AudioClip, SpeechClip
 from app.domain.handover import (
     DocumentKind,
     Handover,
@@ -174,6 +175,27 @@ class HandoverAi:
     follow_up: InterviewFollowUp
     summarizer: HandoverSummarizer
     successor: SuccessorAnswerer
+
+
+# ── 음성 ──────────────────────────────────────────────────────────────────
+
+
+class AnswerTranscriber(Protocol):
+    """녹음 답을 받아쓴다(`OpenAISpeechTranscriber.transcribe_audio`). 용어 힌트는 낱말 목록으로만 준다
+    (자유 글 prompt 금지 — CLAUDE.md "음성"). 실패·시간 초과는 `TranscriptionError`, 침묵이면 빈 글."""
+
+    async def transcribe_audio(
+        self, audio: AudioClip, terms: Sequence[str], duration_sec: float | None
+    ) -> str: ...
+
+
+class QuestionVoice(Protocol):
+    """질문 읽어 주기(`QuestionSpeech`와 같은 보관소). 같은 문장은 한 번만 만들고, 못 만들면 None."""
+
+    async def clip(self, text: str) -> SpeechClip | None: ...
+
+    def warm(self, texts: Iterable[str]) -> None:
+        """뒤에서 미리 만들어 둔다(기다리지 않는다)."""
 
 
 # ── 시연 데이터(demo.json) ────────────────────────────────────────────────

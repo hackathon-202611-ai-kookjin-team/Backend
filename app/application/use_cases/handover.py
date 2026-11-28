@@ -4,18 +4,20 @@
 기관 현지 날짜(Asia/Seoul)로 읽고, 인수인계마다 시연용으로 넘긴 날 수를 더한다.
 AI는 포트(`HandoverAi`) 뒤에 있다. AI가 낸 꼬리질문의 인용과 문장의 근거 인용은 여기서 다시
 답 원문과 대조한다(직전 답·근거 답에 글자 그대로 있어야 한다).
+녹음 답은 서버 음성 인식(`AnswerTranscriber`)이 기준이고, 실패하면 브라우저 받아쓰기로 이어 간다.
+질문 읽어 주기는 설명해봐와 같은 보관소(`QuestionVoice`)를 쓴다(API.md §8-4).
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import mimetypes
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import PurePath
-from typing import NoReturn
 
 from app.application.errors import (
     AudioNotFoundError,
@@ -25,6 +27,7 @@ from app.application.errors import (
     TranscriptionError,
 )
 from app.application.handover_ports import (
+    AnswerTranscriber,
     BasisDraft,
     DocumentSentence,
     HandoverAi,
@@ -34,13 +37,15 @@ from app.application.handover_ports import (
     HandoverRepository,
     InterviewRequest,
     InterviewTurn,
+    QuestionVoice,
     SentenceDraft,
     StoredFile,
     SuccessorReply,
     UploadedDocument,
 )
-from app.application.ports import Clock, IdGenerator, TokenGenerator
+from app.application.ports import AudioClip, Clock, IdGenerator, SpeechClip, TokenGenerator
 from app.domain.errors import EmptyAnswerError, TurnNotAnswerableError
+from app.domain.glossary import strip_korean_particle
 from app.domain.handover import (
     DEFAULT_PER_DAY,
     MAX_TITLE_LENGTH,
@@ -78,6 +83,12 @@ from app.domain.handover import (
 
 KST = timezone(timedelta(hours=9))  # 기관 현지 날짜. 한국은 일광 절약 시간이 없다
 _NUMBER = re.compile(r"\d+")
+_WORD = re.compile(r"[가-힣A-Za-z0-9]{2,}")
+# 서버 음성 인식의 바깥 시간 제한 = 어댑터 자체 제한(SEOLMYEONG_STT_TIMEOUT_SEC) + 여유.
+# 어댑터가 먼저 끊어야 사용량 장부에 실패가 남는다. 이 여유는 어댑터가 멈췄을 때만 쓰인다.
+STT_GRACE_SEC = 2.0
+
+logger = logging.getLogger(__name__)
 
 
 # ── 명령·결과 ─────────────────────────────────────────────────────────────
@@ -152,6 +163,9 @@ class HandoverService:
         clock: Clock,
         ids: IdGenerator,
         tokens: TokenGenerator,
+        transcriber: AnswerTranscriber | None = None,
+        voice: QuestionVoice | None = None,
+        stt_timeout_sec: float = 8.0,
     ) -> None:
         self._repo = repository
         self._ai = ai
@@ -160,6 +174,9 @@ class HandoverService:
         self._ids = ids
         self._tokens = tokens
         self._locks: dict[str, asyncio.Lock] = {}
+        self._transcriber = transcriber  # None: 서버 음성 인식 없음 → 브라우저 받아쓰기만
+        self._voice = voice  # None: 읽어 주기 없음 → 늘 404
+        self._stt_timeout_sec = stt_timeout_sec
 
     # ── 날짜·불러오기·토큰 ──
     def real_today(self) -> date:
@@ -270,6 +287,8 @@ class HandoverService:
             questions = _questions_from_drafts(handover, drafts, today)
             handover.start(questions, today)
             self._repo.save(handover)
+            if self._voice is not None:  # 오늘 몫 질문을 읽어 줄 소리를 미리 만든다
+                self._voice.warm([q.prompt for q in handover.questions_on(today)])
             return handover
 
     # ── 오늘의 질문 ──
@@ -299,7 +318,7 @@ class HandoverService:
                     return self._answer_result(handover, question, prior)
             if turn.answered or turn is not question.turns[-1] or not question.is_open:
                 raise TurnNotAnswerableError("이미 답한 차례예요. 화면을 새로고침해 주세요.")
-            text = _answer_text(command)
+            text = await self._answer_text(handover, question, command)
             today = self.today(handover)
             answer = HandoverAnswer(
                 id=handover.new_id("a"),
@@ -326,6 +345,8 @@ class HandoverService:
                 draft = await self._ai.follow_up.follow_up(request)
                 if draft is not None and draft.quote and draft.quote in text:
                     follow = question.add_follow_up(draft.prompt, draft.quote)
+                    if self._voice is not None:
+                        self._voice.warm([follow.prompt])
             if follow is None:
                 question.status = QuestionStatus.ANSWERED
 
@@ -358,13 +379,61 @@ class HandoverService:
             handover=handover, question=question, answer=answer, next_turn=next_turn
         )
 
-    def speech(
+    async def _answer_text(
+        self, handover: Handover, question: HandoverQuestion, command: AnswerCommand
+    ) -> str:
+        """답 글자. 타자 답이 먼저, 녹음이면 서버 인식 → (실패·시간 초과) 브라우저 받아쓰기 → 503.
+
+        침묵·빈 인식은 브라우저 받아쓰기가 있어도 422다(브라우저가 주운 소리가 읽어 준 질문일 수 있다).
+        """
+        if command.transcript is not None and command.transcript.strip():
+            return command.transcript.strip()
+        if command.audio is None:
+            raise EmptyAnswerError("답이 비어 있습니다")
+        if command.duration_sec is None:
+            raise InvalidAnswerInputError("녹음 길이(duration_sec)가 필요해요.")
+        device = (command.device_transcript or "").strip()
+        if self._transcriber is None:
+            if command.device_transcript is None:
+                raise TranscriptionError("서버 음성 인식이 없어 브라우저 받아쓰기가 필요합니다")
+            if device:
+                return device
+            raise EmptyAnswerError("답이 비어 있습니다")
+        audio = command.audio
+        try:
+            heard = await asyncio.wait_for(
+                self._transcriber.transcribe_audio(
+                    AudioClip(audio.content, audio.filename, audio.content_type),
+                    _keywords(handover, question),
+                    command.duration_sec,
+                ),
+                timeout=self._stt_timeout_sec + STT_GRACE_SEC,
+            )
+        except (TranscriptionError, TimeoutError) as exc:
+            if not device:
+                raise TranscriptionError(
+                    "말한 내용을 받아쓰지 못했어요. 다시 보내 주세요."
+                ) from exc
+            logger.warning("넘겨줘 음성 인식 실패 → 기기 받아쓰기로 대신합니다(%d자)", len(device))
+            return device
+        text = " ".join(heard.split())
+        if not text:
+            raise EmptyAnswerError("답변에서 인식된 내용이 없습니다")
+        return text
+
+    async def speech(
         self, handover_id: str, token: str | None, question_id: str, turn_id: str
-    ) -> NoReturn:
-        """질문 읽어 주기는 아직 붙이지 않았다: 늘 `SpeechNotAvailableError`(화면은 글로 진행)."""
+    ) -> SpeechClip:
+        """질문 읽어 주기. 꺼짐·실패·아직 차례가 아닌 질문은 `SpeechNotAvailableError`(화면은 글로 진행)."""
         handover = self.owner(handover_id, token)
-        handover.question(question_id).turn(turn_id)
-        raise SpeechNotAvailableError("질문 읽어 주기가 아직 없습니다")
+        question = handover.question(question_id)
+        turn = question.turn(turn_id)
+        if question.scheduled_date is None or question.scheduled_date > self.today(handover):
+            raise SpeechNotAvailableError("아직 차례가 오지 않은 질문입니다")
+        clip = await self._voice.clip(turn.prompt) if self._voice is not None else None
+        if clip is None:
+            raise SpeechNotAvailableError("읽어 줄 소리를 준비하지 못했습니다")
+        return clip
 
     # ── 인수인계서 ──
     def document(self, handover_id: str, token: str | None) -> Handover:
@@ -549,18 +618,12 @@ def _clean_names(names: Sequence[str]) -> list[str]:
     return seen
 
 
-def _answer_text(command: AnswerCommand) -> str:
-    """타자 답이 먼저. 녹음이면 서버 인식이 아직 없어 브라우저 받아쓰기를 쓴다."""
-    if command.transcript is not None and command.transcript.strip():
-        return command.transcript.strip()
-    if command.audio is not None:
-        if command.duration_sec is None:
-            raise InvalidAnswerInputError("녹음 길이(duration_sec)가 필요해요.")
-        if command.device_transcript is None:
-            raise TranscriptionError("서버 음성 인식이 없어 브라우저 받아쓰기가 필요합니다")
-        if command.device_transcript.strip():
-            return command.device_transcript.strip()
-    raise EmptyAnswerError("답이 비어 있습니다")
+def _keywords(handover: Handover, question: HandoverQuestion) -> tuple[str, ...]:
+    """받아쓰기 용어 힌트: 업무 이름과 질문이 짚은 문장의 낱말(조사를 뗀 것, 처음 나온 순서)."""
+    task = handover.task(question.task_id)
+    texts = [task.name if task else "", question.anchor.excerpt if question.anchor else ""]
+    words = (strip_korean_particle(w) for text in texts for w in _WORD.findall(text))
+    return tuple(dict.fromkeys(words))
 
 
 def _seed_answers(

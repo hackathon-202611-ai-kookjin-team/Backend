@@ -14,6 +14,7 @@ import anthropic
 import httpx
 import openai
 
+from app.application.handover_ports import AnswerTranscriber, QuestionVoice
 from app.application.ports import (
     AiToolkit,
     AnswerEvaluator,
@@ -457,8 +458,18 @@ def build_stores(settings: Settings) -> _Stores:
     )
 
 
-def build_handover(clock: Clock | None = None, demo_dir: Path | None = None) -> HandoverService:
-    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). 실제 AI·파일 저장소는 다음 작업에서 끼운다."""
+def build_handover(
+    clock: Clock | None = None,
+    demo_dir: Path | None = None,
+    *,
+    transcriber: AnswerTranscriber | None = None,
+    voice: QuestionVoice | None = None,
+    stt_timeout_sec: float = 8.0,
+) -> HandoverService:
+    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). 실제 AI·파일 저장소는 다음 작업에서 끼운다.
+
+    `transcriber`(서버 음성 인식)·`voice`(질문 읽어 주기)는 설명해봐 컨테이너의 것을 함께 쓴다. 없으면
+    녹음 답은 브라우저 받아쓰기만, 읽어 주기는 404다."""
     demo = HandoverDemoLoader(demo_dir)
     return HandoverService(
         repository=InMemoryHandoverRepository(),
@@ -467,7 +478,16 @@ def build_handover(clock: Clock | None = None, demo_dir: Path | None = None) -> 
         clock=clock or SystemClock(),
         ids=RandomIdGenerator(),
         tokens=SecureTokenGenerator(),
+        transcriber=transcriber,
+        voice=voice,
+        stt_timeout_sec=stt_timeout_sec,
     )
+
+
+def handover_transcriber(toolkit: AiToolkit) -> AnswerTranscriber | None:
+    """넘겨줘 답하기는 실제 음성 인식만 쓴다(가짜는 설명해봐 대본을 내므로 넘겨줘 답이 될 수 없다)."""
+    stt = toolkit.transcriber
+    return stt if isinstance(stt, OpenAISpeechTranscriber) else None
 
 
 def build_recordings(settings: Settings, stores: _Stores, clock: SystemClock) -> RecordingService:
@@ -722,6 +742,11 @@ def build_container(settings: Settings) -> Container:
             ids=ids,
             clock=clock,
         ),
-        handover=build_handover(clock),
+        handover=build_handover(
+            clock,
+            transcriber=handover_transcriber(live.toolkit),
+            voice=speech if speech.available else None,
+            stt_timeout_sec=settings.stt_timeout_sec,
+        ),
         warnings=tuple(warnings),
     )
