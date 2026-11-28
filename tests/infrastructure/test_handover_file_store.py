@@ -8,11 +8,7 @@
 
 from __future__ import annotations
 
-import pickle
-from collections.abc import Iterator
-from datetime import date
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,9 +17,8 @@ from app.application.handover_ports import StoredFile
 from app.config import Settings
 from app.container import build_handover
 from app.domain.handover import Handover, HandoverNotFoundError
-from app.infrastructure.file_stores import FileHandoverRepository
+from app.infrastructure.file_stores import SUFFIX, FileHandoverRepository
 from app.main import create_app
-from tests.api.test_flow import make_client
 from tests.handover_fixture import HandoverClock, write_demo
 
 
@@ -82,7 +77,6 @@ def test_remove_clears_disk(tmp_path: Path) -> None:
     repo.put_file("h1/audio/a1", blob)
 
     handover_file = tmp_path / "handovers" / "h1"
-    blob_file_path = tmp_path / "handover_files" / "h1" / "audio" / "a1"
 
     assert handover_file.exists() or any((tmp_path / "handovers").iterdir())
     repo.remove("h1")
@@ -101,9 +95,9 @@ def test_broken_file_goes_to_broken_dir(tmp_path: Path) -> None:
     repo1 = FileHandoverRepository(tmp_path)
     _make_handover(repo1, "good")
 
-    # 깨진 파일 직접 주입
+    # 깨진 파일 직접 주입 (PickleFolder는 *{SUFFIX} 파일만 읽음)
     folder = tmp_path / "handovers"
-    (folder / "broken").write_bytes(b"not-a-pickle")
+    (folder / f"broken{SUFFIX}").write_bytes(b"not-a-pickle")
 
     repo2 = FileHandoverRepository(tmp_path)
     loaded = repo2.get("good")
