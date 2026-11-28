@@ -2,6 +2,7 @@
 
 프런트엔드(React)와 백엔드(FastAPI) 사이의 계약이다. 예시 JSON은 fake 모드 실제 응답을 줄여 옮긴 것이다.
 
+- **넘겨줘(인수인계) 경로는 §8**(초안, 아직 구현 전). §0~§7은 설명해봐에서 가져온 지금 코드 기준이다.
 - 기본 주소: `http://localhost:8000`, 모든 경로는 `/api`로 시작
 - 자동 문서: `GET /docs`(Swagger), `GET /openapi.json`
 - 접근 제어는 토큰 두 가지다(§0-1): 교수용 API는 **교수 토큰**, 학생 API는 **그 응시의 세션 토큰**. 측면 카메라 업로드는 업로드 토큰으로 인증한다. 로그인은 없다(해커톤 범위).
@@ -1428,3 +1429,334 @@ Accept-Ranges: bytes
 | 세션만 있음 | 과제(`/api/assignments`) + 세션의 `assignment_id`, 질문의 `goal_index`·`lens`, 반 전체 지도 | 교수는 과제 하나를 반 전체에 낸다 |
 | AI가 업로드 즉시 질문 3개를 스스로 만듦 | 과제의 루브릭 기준(수준 문장·출제 틀)마다 질문 하나, 미리 보기·질문 손보기, 검수 후 응시(`awaiting_review`), 꼬리질문 `reason`, 평가는 수준 문장에 맞춤 | 무엇을 어떤 각도로 물을지는 교수가 정한다 |
 | 시드 = 세션 4개 | 시드 = 과제 5개 + 학생 50명 | 반 전체 지도 시연 |
+
+## 8. 넘겨줘 — 인수인계 (초안, 아직 구현 전)
+
+> **상태: 초안.** 팀 규칙 "계약 먼저"에 따라 구현보다 먼저 적는다. 공통 파일 담당(최국진)이 합치기 전에 백엔드·프론트엔드가 함께 검토한다. 무엇을 만드는지는 docs의 `design/넘겨줘_기획서.md`, 범위는 기획서 4장의 "오늘" 항목만이다.
+> 위 §1~§7(설명해봐)의 경로는 그대로 두고, 넘겨줘는 `/api/handovers` 아래에 새로 만든다. 파일 변환·음성·근거 검사·시연 대역은 같은 어댑터를 쓴다.
+
+### 8-0. 원칙
+
+- **AI는 질문만 한다.** 인수인계서 문장은 전임자의 답에서만 나온다. 문장마다 `basis`(근거 답)가 1개 이상 있어야 하고, 없으면 서버가 버린다.
+- **사실 확인은 코드가 한다.** 문장·질문에 나오는 숫자·부서명·사람·날짜는 근거 답이나 올린 문서에 있어야 한다(`app/domain/grounding.py`를 확장). 질문 속 숫자·용어는 문서에 있어야 한다.
+- **모르면 넘긴다.** 후임자 질문에 근거 문장이 없으면 답하지 않고 `forwarded`로 전임자에게 넘긴다.
+- **시간 제한 없음.** 넘겨줘 답변에는 `time_limit_sec`가 없고 `ANSWER_TOO_LONG`도 내지 않는다(녹음 크기 제한 `SEOLMYEONG_MAX_AUDIO_BYTES`만 적용).
+- 꼬리질문은 방금 한 말을 인용해 질문당 최대 2개. 답이 "없어요"류면 더 묻지 않는다.
+
+### 8-1. 접근 제어
+
+로그인은 없다(해커톤 범위). 인수인계를 만든 응답에만 토큰 두 개가 실린다. 조회 응답에는 늘 `null`이다 — 화면이 받아서 보관한다.
+
+| 토큰 | 누가 | 보내는 법 | 열 수 있는 것 |
+|---|---|---|---|
+| `owner_token` | 전임자 | `X-Handover-Token: <토큰>` | 이 인수인계의 전임자 경로 전부(§8-3~§8-6) |
+| `successor_token` | 후임자 | `X-Handover-Token: <토큰>` | 후임자 경로(§8-7)만. **승인 전에는 409 `NOT_APPROVED_YET`** |
+
+- 헤더를 실을 수 없는 요청(`<img>`, `<audio>`)은 `?token=<토큰>`.
+- 토큰 없음 → 401 `HANDOVER_UNAUTHORIZED`, 다른 인수인계의 토큰이나 후임자 토큰으로 전임자 경로 → 403 `HANDOVER_FORBIDDEN`.
+- 후임자에게 줄 링크는 `successor_url`(`/handover/{id}/successor?token=…`)로 응답에 함께 온다.
+
+### 8-2. 날짜와 단계
+
+- 날짜는 `YYYY-MM-DD`(기관 현지 날짜, Asia/Seoul). 서버 시각(`created_at` 등)은 이 문서 맨 위 "시각 표기"와 같다.
+- **오늘(`today`)은 인수인계마다 따로 있다.** 실제 날짜 + 시연용으로 넘긴 날 수(`day_offset`). 질문 배분·진행률·단계는 모두 `today` 기준이다(시연에서 "다음 날로 넘기기"가 되게).
+- `complete_by` = `departure_date` − 3일. 그날까지 인터뷰, 그 뒤 3일은 후임자 미리보기.
+
+| `phase` | 언제 | 전임자 | 후임자 |
+|---|---|---|---|
+| `setup` | 인터뷰를 시작하기 전 | 발령일·문서·업무 목록·계획 | 못 엶 |
+| `interview` | 시작 후 ~ `complete_by` 전날 | 오늘의 질문, 인수인계서 고치기 | 못 엶 |
+| `review` | `complete_by`부터, 또는 모든 질문을 마쳤을 때 | 전체 확인·승인 | 못 엶 |
+| `preview` | 승인 후 ~ `departure_date` 전날 | 후임자 질문에 답하기 | 읽기·물어보기 |
+| `moved` | `departure_date`부터 | 읽기만 | 읽기·물어보기(넘긴 질문은 쌓이기만 함) |
+
+### 8-3. 시작 설정
+
+#### `Handover`
+
+```json
+{
+  "id": "hX3k9Qa2",
+  "title": "○○구청 건축과 · 위반건축물 민원",
+  "owner_name": "김지원",
+  "departure_date": "2026-12-15",
+  "complete_by": "2026-12-12",
+  "today": "2026-12-03",
+  "day_index": 1,
+  "phase": "interview",
+  "demo": true,
+  "documents": [
+    { "id": "d1", "name": "업무분장표.hwp", "kind": "duty_table", "pages": 1, "status": "ready" },
+    { "id": "d2", "name": "위반건축물_처리지침.pdf", "kind": "manual", "pages": 3, "status": "ready" }
+  ],
+  "tasks_status": "ready",
+  "tasks": [
+    { "id": "t1", "name": "위반건축물 민원 접수·이관", "order": 1, "source": "document", "progress": 40 },
+    { "id": "t2", "name": "이행강제금 부과", "order": 2, "source": "document", "progress": 0 }
+  ],
+  "plan": {
+    "questions_per_day": 4, "suggested_per_day": 4,
+    "total_questions": 36, "answered": 4, "days": 9, "finish_date": "2026-12-11"
+  },
+  "progress": 11,
+  "owner_token": null, "successor_token": null, "successor_url": null,
+  "created_at": "2026-12-03T00:10:00Z"
+}
+```
+
+- `documents[].kind`: `duty_table`(업무분장표, 필수) · `manual`(매뉴얼·지침, 필수) · `previous_handover` · `memo_list`(공문 목록) · `complaint_log`(민원 대장) · `law` · `other`. 문서 없이 시작하면 `documents: []`.
+- `documents[].status`: `converting | ready | failed`. 변환은 §1~§7과 같은 쪽 그림 변환(HWP·DOCX·PDF·사진, 25MB).
+- `tasks_status`: `extracting`(AI가 업무 목록을 뽑는 중) · `ready` · `failed`. 화면은 `extracting`인 동안 몇 초마다 다시 조회한다.
+- `tasks[].source`: `document`(문서에서 뽑음) · `manual`(전임자가 직접 넣음). `progress`는 0~100, 그 업무에 배정된 질문 중 답했거나 "해당 없음"인 비율.
+- `progress`는 전체 질문 기준 같은 비율.
+
+#### `POST /api/handovers` → 201 `Handover` (토큰 포함)
+
+`multipart/form-data`
+
+| 필드 | 필수 | 설명 |
+|---|---|---|
+| `title` | ✔ | 자리 이름(예: "○○구청 건축과 · 위반건축물 민원"), 100자 이내 |
+| `owner_name` | ✔ | 전임자 이름 |
+| `departure_date` | ✔ | 발령일. `today` + 4일 이후여야 함(아니면 422 `DEPARTURE_TOO_SOON`) |
+| `files` | | 업무 문서 여러 개. 없으면 `task_names`가 필요 |
+| `kinds` | | `files`와 같은 순서의 `kind`. 빠지면 `other` |
+| `task_names` | | 문서 없이 시작할 때 업무 이름 목록(JSON 문자열 배열) |
+
+- 응답에만 `owner_token`·`successor_token`·`successor_url`이 실린다.
+- 문서가 있으면 응답 직후 `tasks_status: "extracting"`. 문서 없이 시작하면 바로 `ready`이고 `source: "manual"`.
+
+#### `GET /api/handovers/{id}` → `Handover` (전임자)
+
+#### `PUT /api/handovers/{id}/tasks` → `Handover` — 업무 목록 고치기·순서 정하기
+
+```json
+{ "tasks": [ { "id": "t2", "name": "이행강제금 부과" }, { "id": null, "name": "건축물대장 정정" } ] }
+```
+
+- 배열 순서가 곧 중요도 순서("후임자가 가장 헷갈릴 업무"가 1번)다. `id: null`은 새 업무, 빠진 업무는 지운다.
+- `setup` 단계에서만. 그 뒤에는 409 `ALREADY_STARTED`.
+
+#### `PUT /api/handovers/{id}/plan` → `Handover` — 하루 질문 수
+
+```json
+{ "questions_per_day": 4 }
+```
+
+- 1~10. `suggested_per_day`는 서버 제안값(남은 질문 ÷ `complete_by`까지 남은 날, 올림). 바꾸면 `days`·`finish_date`가 다시 계산된다. 어느 단계에서나 바꿀 수 있고 내일 배분부터 적용된다.
+
+#### `POST /api/handovers/{id}/start` → `Handover` — 인터뷰 시작
+
+- 업무마다 다섯 유형(§8-4 `kind`)으로 질문을 만들고 날짜별로 배분한다. 중요도가 높은 업무부터, 유형은 골고루.
+- `phase`가 `interview`로 바뀐다. 업무가 없으면 422 `NO_TASKS`, 문서 변환이나 업무 뽑기가 끝나지 않았으면 409 `NOT_READY`.
+
+### 8-4. 오늘의 질문
+
+#### `GET /api/handovers/{id}/today` (전임자)
+
+```json
+{
+  "today": "2026-12-03", "day_index": 1,
+  "estimated_minutes": 8, "done": 1, "total": 4,
+  "questions": [
+    {
+      "id": "q7", "task_id": "t1", "task_name": "위반건축물 민원 접수·이관",
+      "kind": "exception",
+      "status": "answered",
+      "scheduled_date": "2026-12-03",
+      "anchor": { "kind": "region", "document_id": "d2", "page": 1, "block": 4, "region_kind": "text",
+                  "box": [0.1, 0.42, 0.9, 0.48], "label": "처리지침 1쪽", "excerpt": "접수 후 3일 이내 소관 부서로 이관한다." },
+      "turns": [
+        { "id": "q7-t1", "kind": "main",
+          "prompt": "지침에는 '3일 이내 소관 부서로 이관한다'고 돼 있는데, 어느 부서로 보낼지 애매했던 민원이 있었나요?",
+          "quote": null, "status": "answered", "transcript": "보통은 건축과로 보내요…",
+          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t1/speech" },
+        { "id": "q7-t2", "kind": "follow_up",
+          "prompt": "'보통은'이라고 하셨는데, 건축과로 보내지 않은 때는 어떤 경우였나요?",
+          "quote": "보통은", "status": "pending", "transcript": null,
+          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t2/speech" }
+      ]
+    }
+  ]
+}
+```
+
+- `kind`: `exception`(예외) · `people`(사람) · `schedule`(일정) · `mistake`(실수) · `practice`(실무) · `reask`(전임자가 "다시 묻게 하기"로 만든 것) · `successor`(후임자가 넘긴 질문, §8-7).
+- `status`: `pending | answered | skipped`(나중에, 다음 날로 미룸) `| not_applicable`.
+- `anchor`는 §4의 `region` 모양에 `document_id`를 더한 것. 문서 없이 시작한 업무와 `successor` 질문은 `null`.
+- `turns[].quote`: 꼬리질문이 인용한 직전 답의 표현. 서버가 직전 전사본에 그대로 있는지 확인한 것만 나간다.
+- 오늘 몫을 다 끝내면 `questions`는 오늘 답한 것만 담고 `done == total`.
+
+#### `POST /api/handovers/{id}/questions/{qid}/turns/{turn_id}/answer` — 답하기
+
+`multipart/form-data`. §4의 턴 답변과 같은 필드를 쓰되 다음이 다르다.
+
+| 필드 | 필수 | 설명 |
+|---|---|---|
+| `audio` | audio·transcript 중 하나 | 녹음 |
+| `transcript` | 〃 | 타자로 답하기. **넘겨줘에서는 늘 허용** |
+| `device_transcript` | | 브라우저 받아쓰기(서버 인식이 없거나 실패했을 때만 사용) |
+| `client_attempt_id` | | 같은 id 재전송은 같은 결과(§4와 같음) |
+| `duration_sec` | audio일 때 ✔ | 녹음 길이. 상한 없음 |
+
+응답:
+```json
+{
+  "question_id": "q7", "turn_id": "q7-t1",
+  "answer_id": "a19",
+  "transcript": "보통은 건축과로 보내요. 그런데 도로를 점용한 경우는 건설과로 넘겨요.",
+  "next_turn": { "id": "q7-t2", "kind": "follow_up", "prompt": "…", "quote": "보통은", "status": "pending", "transcript": null, "speech_url": "…" },
+  "question_done": false,
+  "document_changes": { "task_id": "t1", "added": ["s31"], "updated": [], "dropped": 0 },
+  "progress": 13
+}
+```
+
+- 답이 기록되면 그 업무 항목만 다시 정리한다(전체를 다시 쓰지 않음). `document_changes.dropped`는 근거 검사에서 버린 문장 수(발표용 측정치).
+- 정리가 늦으면 `document_changes: null`로 먼저 답하고, 인수인계서 조회에 나중에 반영된다.
+- 오류는 §2와 같다: 침묵 422 `EMPTY_ANSWER`, 인식 실패 503 `TRANSCRIPTION_FAILED`, 처리 중 재전송 409 `ANSWER_IN_PROGRESS`.
+
+#### `POST /api/handovers/{id}/questions/{qid}/skip` → 질문 — 나중에 · 해당 없음
+
+```json
+{ "reason": "later" }
+```
+- `later`: 다음 날 몫 맨 앞으로 옮긴다(`status: "skipped"`, `scheduled_date`가 바뀜).
+- `not_applicable`: "해당 없음"으로 기록하고(`status: "not_applicable"`) 진행률에 넣는다. 인수인계서에는 "○○ 업무에는 예외가 없음 (전임자 답)"처럼 근거가 붙은 문장으로 남는다.
+
+#### 질문 읽어 주기 — `GET /api/handovers/{id}/questions/{qid}/turns/{turn_id}/speech`
+
+§4와 같다(`audio/mpeg`, `X-Speech-Duration-Ms`). 없으면 404 `SPEECH_NOT_AVAILABLE`, 화면은 글로 진행한다.
+
+### 8-5. 자라는 인수인계서
+
+#### `GET /api/handovers/{id}/document` (전임자)
+
+```json
+{
+  "handover_id": "hX3k9Qa2", "today": "2026-12-03", "progress": 13, "approved_at": null,
+  "tasks": [
+    {
+      "task_id": "t1", "name": "위반건축물 민원 접수·이관", "progress": 40,
+      "sections": {
+        "procedure": [],
+        "exceptions": [
+          { "id": "s31", "text": "도로를 점용한 위반건축물 민원은 건축과가 아니라 건설과로 이관한다.",
+            "basis": [ { "answer_id": "a19", "question_id": "q7", "turn_id": "q7-t1",
+                         "quote": "도로를 점용한 경우는 건설과로 넘겨요", "start_ms": 2100, "end_ms": 5400 } ],
+            "edited": false, "original_text": null,
+            "added_on": "2026-12-03", "is_new_today": true }
+        ],
+        "people": [], "schedule": [], "mistakes": []
+      },
+      "gaps": ["procedure", "people", "schedule", "mistakes"]
+    }
+  ]
+}
+```
+
+- `sections` 다섯 칸: `procedure`(절차 요약) · `exceptions`(예외와 판단 기준) · `people`(협의할 사람) · `schedule`(연간 일정) · `mistakes`(자주 하는 실수).
+- `basis[]`: 근거 답. `start_ms`·`end_ms`는 그 녹음 안의 위치(타자 답이면 `null`). 문장마다 1개 이상.
+- `gaps`: 아직 문장이 없는 칸. 화면의 "빈 곳 경고"에 쓴다.
+- `is_new_today`: `added_on == today`. 화면의 "변경 표시"에 쓴다.
+
+#### `PATCH /api/handovers/{id}/document/sentences/{sid}` → 문장 — 직접 고치기
+
+```json
+{ "text": "도로를 점용한 위반건축물 민원은 건설과 도로관리팀으로 이관한다." }
+```
+- `edited: true`, `original_text`에 AI가 정리한 문장이 남는다. `basis`는 그대로 유지한다.
+- 전임자가 쓴 글이라 근거 검사를 하지 않는다. 화면은 "전임자 수정"으로 표시한다.
+- 빈 글이면 그 문장을 지운다(204).
+
+#### `POST /api/handovers/{id}/document/sentences/{sid}/reask` → 201 질문 — 다시 묻게 하기
+
+```json
+{ "note": "부서 이름이 틀렸어요" }
+```
+- 그 문장과 근거 답을 바탕으로 꼬리질문을 하나 만들어 **오늘** 몫 맨 앞에 넣는다(`kind: "reask"`). 답하면 그 문장이 다시 정리된다.
+
+#### 녹음 듣기 — `GET /api/handovers/{id}/answers/{answer_id}/audio`
+
+`audio/*` 바이트. 전임자·후임자 토큰 모두 열 수 있다(후임자는 승인 후). 타자 답이면 404 `AUDIO_NOT_FOUND`.
+
+#### `POST /api/handovers/{id}/approve` → `Handover` — 후임자에게 넘기기
+
+```json
+{ "accept_gaps": false }
+```
+- 빈 칸(`gaps`)이 있는데 `accept_gaps: false`면 409 `GAPS_REMAIN`, `detail`에 업무별 빈 칸 목록. 화면이 경고를 보여 주고 전임자가 확인하면 `true`로 다시 보낸다.
+- 승인하면 `phase: "preview"`, `approved_at`이 채워진다. 승인 뒤에도 문장 고치기는 할 수 있다(후임자 화면에 바로 반영).
+
+### 8-6. 시연
+
+#### `POST /api/demo/handover-seed?reset=false` → 201 | 200 `Handover` (토큰 포함)
+
+- 가상의 "○○구청 건축과 · 위반건축물 민원" 업무분장표 1장 + 처리지침 2~3쪽으로 인수인계를 하나 만들고, 1~2일차 답을 미리 채운다. 실존 기관·인물이 아니다.
+- 이미 있으면 그대로 돌려준다(200). `reset=true`면 시드가 만든 것만 바꿔 끼운다.
+
+#### `POST /api/handovers/{id}/demo/next-day` → `Handover` — 다음 날로 넘기기
+
+- `day_offset`을 1 늘린다. 답하지 않은 오늘 질문은 다음 날로 밀린다. `complete_by`에 닿으면 `phase: "review"`.
+- `demo: true`인 인수인계에서만. 아니면 403 `DEMO_ONLY`.
+- AI·음성 API가 없거나 끊기면 시연 대역(§1~§7과 같은 scripted)이 같은 흐름을 낸다.
+
+### 8-7. 후임자
+
+#### `GET /api/handovers/{id}/successor/document` (후임자, 승인 후)
+
+§8-5와 같은 모양에서 `original_text`를 뺀다. `edited`는 남긴다("전임자 수정" 표시).
+
+#### `POST /api/handovers/{id}/successor/ask` — 인수인계서에 물어보기
+
+```json
+{ "question": "불법 주차 민원은 어디로 보내요?" }
+```
+
+근거가 있으면:
+```json
+{ "status": "answered",
+  "answer": "도로를 점용한 위반건축물 민원은 건설과로 이관합니다.",
+  "sentences": ["s31"],
+  "basis": [ { "answer_id": "a19", "quote": "도로를 점용한 경우는 건설과로 넘겨요", "start_ms": 2100, "end_ms": 5400 } ],
+  "forwarded_question_id": null }
+```
+
+근거가 없으면(지어내지 않는다):
+```json
+{ "status": "forwarded",
+  "answer": null, "sentences": [], "basis": [],
+  "forwarded_question_id": "q88" }
+```
+
+- `answered`의 `answer`는 인용한 문장(`sentences`)에서만 만든다. 그 문장의 숫자·부서명·사람·날짜가 아닌 것이 들어가면 버리고 `forwarded`로 바꾼다.
+- `forwarded`면 전임자 쪽에 `kind: "successor"` 질문이 **오늘** 몫으로 생긴다. 전임자가 답하면 인수인계서에 반영되고, 후임자는 같은 질문을 다시 물으면 답을 받는다.
+- `moved` 단계에서는 넘긴 질문이 쌓이기만 하고 답을 기다린다.
+
+#### `GET /api/handovers/{id}/successor/asked` — 내가 넘긴 질문
+
+`[{ "question_id": "q88", "question": "…", "status": "pending" | "answered", "asked_at": "…" }]`
+
+### 8-8. 오류 코드 (넘겨줘에서 새로 생김)
+
+| status | code | 언제 |
+|---|---|---|
+| 401 | HANDOVER_UNAUTHORIZED | 토큰이 없거나 틀림 |
+| 403 | HANDOVER_FORBIDDEN | 다른 인수인계의 토큰, 후임자 토큰으로 전임자 경로 |
+| 403 | DEMO_ONLY | 시연용이 아닌 인수인계에서 다음 날로 넘기기 |
+| 404 | HANDOVER_NOT_FOUND | 인수인계가 없음 |
+| 404 | SENTENCE_NOT_FOUND | 문장이 없음 |
+| 409 | ALREADY_STARTED | 시작한 뒤 업무 목록을 고치려 함 |
+| 409 | NOT_READY | 문서 변환·업무 뽑기가 끝나기 전에 시작 |
+| 409 | NOT_APPROVED_YET | 승인 전에 후임자 경로 |
+| 409 | GAPS_REMAIN | 빈 칸이 있는데 `accept_gaps` 없이 승인 |
+| 422 | DEPARTURE_TOO_SOON | 발령일이 너무 가까워 인터뷰 기간이 없음 |
+| 422 | NO_TASKS | 업무 없이 시작 |
+
+그 밖(`VALIDATION_ERROR`, `EMPTY_ANSWER`, `TRANSCRIPTION_FAILED`, `ANSWER_IN_PROGRESS`, `SPEECH_NOT_AVAILABLE`)은 §2와 같다.
+
+### 8-9. 정할 것 (검토 때 결정)
+
+- 토큰을 헤더 하나(`X-Handover-Token`)로 받을지, 전임자·후임자 헤더를 나눌지.
+- 업무 목록 뽑기·질문 만들기를 비동기(`tasks_status` 폴링)로 둘지, 시연 규모에서는 동기로 충분한지.
+- "말로 고치기"(기획서 4-3, "다음")를 나중에 넣을 때 `PATCH` 대신 녹음을 받는 경로를 따로 둘지.
