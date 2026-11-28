@@ -34,7 +34,7 @@ async def test_node_engine_produces_valid_hwpx() -> None:
     h = Handover(
         id="h1",
         title="엔진 통합 테스트",
-        owner_name="테스터",
+        owner_name="홍길동",
         departure_date=date(2026, 12, 31),
         created_at=datetime(2026, 12, 3, 1, 0, tzinfo=UTC),
         owner_token="owner",
@@ -63,3 +63,7 @@ async def test_node_engine_produces_valid_hwpx() -> None:
         if content_xml:
             xml_text = zf.read(content_xml).decode("utf-8", errors="replace")
             assert "테스트 업무" in xml_text, "업무 이름이 XML에 없습니다"
+            assert "홍길동" in xml_text, "전임자 이름이 XML에 없습니다"
+            assert "발령일" in xml_text, "발령일이 XML에 없습니다"
+            assert "업무" in xml_text, "표 머리 '업무'가 XML에 없습니다"
+            assert "협의할 사람" in xml_text, "칸 이름 '협의할 사람'이 XML에 없습니다"

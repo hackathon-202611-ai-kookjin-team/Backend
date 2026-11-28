@@ -115,7 +115,7 @@ from app.infrastructure.ai.handover_fallback import (
     FallbackSuccessorAnswerer,
     FallbackTaskExtractor,
 )
-from app.infrastructure.ai.hwpx_exporter import FakeHwpxExporter, NodeHwpxExporter
+from app.infrastructure.ai.hwpx_exporter import NodeHwpxExporter
 from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber
 from app.infrastructure.ai.openai_tts import OpenAISpeechSynthesizer
 from app.infrastructure.ai.plain_questions import TemplatePlainQuestionWriter
@@ -564,22 +564,24 @@ def build_handover(
     repository = (
         FileHandoverRepository(data_dir) if data_dir is not None else InMemoryHandoverRepository()
     )
-    # HWPX 내보내기: AI_MODE=live + 엔진 파일이 있으면 NodeHwpxExporter, 없으면 FakeHwpxExporter
-    if settings is not None and settings.ai_mode is AiMode.LIVE:
-        engine_dir = Path(settings.handover_hwpx_engine_dir)
-        runtime_dir = (
-            settings.handover_hwpx_runtime_dir
-            if settings.handover_hwpx_runtime_dir
-            else os.path.expanduser("~/.local/share/handover-rhwp/runtime")
-        )
-        exporter: FakeHwpxExporter | NodeHwpxExporter = NodeHwpxExporter(
-            engine_dir=engine_dir,
-            runtime_dir=runtime_dir,
-            node=settings.handover_hwpx_node,
-            timeout_sec=settings.handover_hwpx_timeout,
-        )
-    else:
-        exporter = FakeHwpxExporter()
+    # HWPX 내보내기: AI와 무관하게 항상 NodeHwpxExporter 사용.
+    # 엔진 파일(build.mjs) 또는 런타임(rhwp.js)이 없으면 503 EXPORT_UNAVAILABLE을 반환한다.
+    engine_dir = (
+        Path(settings.handover_hwpx_engine_dir)
+        if settings is not None
+        else Path("tools/hwpx_engine")
+    )
+    runtime_dir = (
+        settings.handover_hwpx_runtime_dir
+        if settings is not None and settings.handover_hwpx_runtime_dir
+        else os.path.expanduser("~/.local/share/handover-rhwp/runtime")
+    )
+    exporter: NodeHwpxExporter = NodeHwpxExporter(
+        engine_dir=engine_dir,
+        runtime_dir=runtime_dir,
+        node=settings.handover_hwpx_node if settings is not None else "node",
+        timeout_sec=settings.handover_hwpx_timeout if settings is not None else 30.0,
+    )
     return HandoverService(
         repository=repository,
         ai=_live_handover_ai(settings, scripted_handover_ai(demo), ledger),

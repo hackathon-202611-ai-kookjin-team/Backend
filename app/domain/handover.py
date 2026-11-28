@@ -808,26 +808,29 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
     blocks: list[dict[str, object]] = []
 
     # 1. 스타일 블록
-    blocks.append({"type": "style", "font": "나눔고딕", "size": 10, "margin_mm": 25})
+    blocks.append(
+        {
+            "type": "style",
+            "title": {"face": "나눔고딕", "size": 1600},
+            "heading": {"face": "나눔고딕", "size": 1200},
+            "body": {"face": "나눔고딕", "size": 1000},
+            "margins_mm": 25,
+        }
+    )
 
     # 2. 제목
     blocks.append({"type": "title", "text": "인수인계서"})
 
-    # 3. 메타 블록들
+    # 3. 메타 블록들 (엔진이 읽는 text 필드, 블록당 한 줄)
     approved_str = handover.approved_at.strftime("%Y-%m-%d") if handover.approved_at else "승인 전"
-    blocks.append({"type": "meta", "label": "제목", "value": handover.title})
-    blocks.append({"type": "meta", "label": "전임자", "value": handover.owner_name})
-    blocks.append(
-        {
-            "type": "meta",
-            "label": "발령일",
-            "value": handover.departure_date.strftime("%Y-%m-%d")
-            if handover.departure_date
-            else "",
-        }
+    departure_str = (
+        handover.departure_date.strftime("%Y-%m-%d") if handover.departure_date else "미정"
     )
-    blocks.append({"type": "meta", "label": "승인일", "value": approved_str})
-    blocks.append({"type": "meta", "label": "만든 날", "value": today.strftime("%Y-%m-%d")})
+    blocks.append({"type": "meta", "text": f"제목: {handover.title}"})
+    blocks.append({"type": "meta", "text": f"전임자: {handover.owner_name}"})
+    blocks.append({"type": "meta", "text": f"발령일: {departure_str}"})
+    blocks.append({"type": "meta", "text": f"승인일: {approved_str}"})
+    blocks.append({"type": "meta", "text": f"만든 날: {today.strftime('%Y-%m-%d')}"})
 
     # 4. 승인 전 초안 경고
     if not handover.approved_at:
@@ -835,7 +838,8 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
 
     blocks.append({"type": "rule"})
 
-    # 5. 요약 표 (순서 | 업무 | 정리된 문장 수 | 빈 칸 수)
+    # 5. 요약 표 (순서 | 업무 | 정리된 문장 | 빈 칸)
+    header_row: list[str] = ["순서", "업무", "정리된 문장", "빈 칸"]
     table_rows: list[list[str]] = []
     for task in handover.ordered_tasks():
         sentences = handover.task_sentences(task.id)
@@ -845,8 +849,9 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
     blocks.append(
         {
             "type": "table",
-            "headers": ["순서", "업무", "정리된 문장 수", "빈 칸 수"],
-            "rows": table_rows,
+            "widths": [0.6, 4.0, 1.4, 1.2],
+            "rows": [header_row, *table_rows],
+            "roles": [["header"] * 4, *[["text"] * 4 for _ in table_rows]],
         }
     )
 
@@ -855,10 +860,10 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
     # 6. 업무마다 세부 내용
     section_label = {
         Section.PROCEDURE: "절차",
-        Section.EXCEPTIONS: "예외",
-        Section.PEOPLE: "인물",
-        Section.SCHEDULE: "일정",
-        Section.MISTAKES: "실수",
+        Section.EXCEPTIONS: "예외와 판단 기준",
+        Section.PEOPLE: "협의할 사람",
+        Section.SCHEDULE: "연간 일정",
+        Section.MISTAKES: "자주 하는 실수",
     }
 
     for task in handover.ordered_tasks():
@@ -884,6 +889,6 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
 
     # 7. 꼬리말
     blocks.append({"type": "rule"})
-    blocks.append({"type": "meta", "label": "만든 도구", "value": "넘겨줘로 만든 인수인계서"})
+    blocks.append({"type": "meta", "text": "만든 도구: 넘겨줘로 만든 인수인계서"})
 
     return blocks

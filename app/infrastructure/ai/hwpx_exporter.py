@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 class NodeHwpxExporter:
     """로컬 node.js 엔진으로 HWPX를 생성한다.
 
-    엔진 파일(`build.mjs`)이 없으면 `ExportUnavailableError`,
+    엔진 파일(`build.mjs`) 또는 런타임 파일(`rhwp.js`)이 없으면 `ExportUnavailableError`,
     실패·타임아웃이면 `ExportFailedError`를 낸다.
     """
 
@@ -44,9 +44,15 @@ class NodeHwpxExporter:
     def _build_mjs(self) -> Path:
         return self._engine_dir / "build.mjs"
 
+    @property
+    def _rhwp_js(self) -> Path:
+        return self._runtime_dir / "rhwp.js"
+
     async def export_hwpx(self, blocks: list[dict[str, object]]) -> bytes:
         if not self._build_mjs.exists():
             raise ExportUnavailableError(f"HWPX 엔진 파일이 없어요: {self._build_mjs}")
+        if not self._rhwp_js.exists():
+            raise ExportUnavailableError(f"HWPX 런타임 파일이 없어요: {self._rhwp_js}")
 
         with tempfile.TemporaryDirectory() as tmp:
             blocks_path = Path(tmp) / "blocks.json"
@@ -99,5 +105,5 @@ class NodeHwpxExporter:
 class FakeHwpxExporter:
     """테스트·시연용 가짜 내보내기. 항상 `b\"FAKE_HWPX\"`를 반환한다."""
 
-    async def export_hwpx(self, blocks: list[dict[str, object]]) -> bytes:  # noqa: ARG002
+    async def export_hwpx(self, _blocks: list[dict[str, object]]) -> bytes:
         return b"FAKE_HWPX"

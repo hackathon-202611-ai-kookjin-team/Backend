@@ -89,7 +89,13 @@ def _types(blocks: list[dict]) -> list[str]:
 def test_blocks_start_with_style_then_title() -> None:
     h = _make_handover()
     blocks = handover_to_blocks(h, date(2026, 12, 3))
-    assert blocks[0] == {"type": "style", "font": "나눔고딕", "size": 10, "margin_mm": 25}
+    assert blocks[0] == {
+        "type": "style",
+        "title": {"face": "나눔고딕", "size": 1600},
+        "heading": {"face": "나눔고딕", "size": 1200},
+        "body": {"face": "나눔고딕", "size": 1000},
+        "margins_mm": 25,
+    }
     assert blocks[1] == {"type": "title", "text": "인수인계서"}
 
 
@@ -153,4 +159,8 @@ def test_blocks_summary_table_has_correct_headers() -> None:
     blocks = handover_to_blocks(h, date(2026, 12, 3))
     tables = [b for b in blocks if b["type"] == "table"]
     assert tables
-    assert tables[0]["headers"] == ["순서", "업무", "정리된 문장 수", "빈 칸 수"]
+    table = tables[0]
+    rows = table["rows"]
+    assert isinstance(rows, list) and len(rows) >= 1
+    assert rows[0] == ["순서", "업무", "정리된 문장", "빈 칸"]
+    assert table["roles"][0] == ["header", "header", "header", "header"]
