@@ -86,7 +86,7 @@ class OfficeConverter:
         )
         if not self._available:
             raise missing
-        with tempfile.TemporaryDirectory(prefix="seolmyeong-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="neomgyeojwo-") as tmp:
             workdir = Path(tmp)
             source = workdir / f"submission{extension}"
             source.write_bytes(content)

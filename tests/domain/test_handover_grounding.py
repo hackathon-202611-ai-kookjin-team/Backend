@@ -18,7 +18,7 @@ from app.domain.grounding import (
     handover_sentence_problems,
     successor_answer_problems,
 )
-from app.infrastructure.sources.samples import SAMPLE_DATA_DIR
+from app.infrastructure.ai.scripted_handover import DEFAULT_DEMO_DIR
 
 ANSWER = "보통은 건축과로 보내요. 그런데 도로를 점용한 경우는 건설과로 넘겨요."
 PEOPLE = "건축지도팀 서지호 팀장님이요. 팀장님이 안 되는 날은 같은 팀 시설 주무관이랑 나가요."
@@ -221,7 +221,7 @@ def test_successor_answer_must_come_from_sentences() -> None:
 
 @cache
 def demo() -> dict[str, Any]:
-    path = SAMPLE_DATA_DIR / "handover_demo" / "demo.json"
+    path = DEFAULT_DEMO_DIR / "demo.json"
     data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return data
 

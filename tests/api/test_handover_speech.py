@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,10 +18,10 @@ from app.application.ports import AudioClip, SpeechClip
 from app.application.use_cases import handover as handover_module
 from app.application.use_cases.speech import QuestionSpeech
 from app.config import Settings
-from app.container import build_container, build_handover, handover_transcriber
+from app.container import build_container, build_handover
 from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber
 from app.infrastructure.ai.openai_tts import OpenAISpeechSynthesizer
-from app.infrastructure.persistence import InMemorySessionRepository, InMemorySpeechStore
+from app.infrastructure.persistence import InMemorySpeechStore
 from app.main import create_app
 from tests.api.test_handover_api import auth, error, seed
 from tests.handover_fixture import LIVE_ANSWER, LIVE_PROMPT, TASK_1, HandoverClock, write_demo
@@ -84,11 +83,7 @@ def make(tmp_path: Path) -> Iterator[Any]:
         )
         app = create_app(settings)
         voice = (
-            QuestionSpeech(
-                synthesizer=synthesizer,
-                store=InMemorySpeechStore(),
-                sessions=InMemorySessionRepository(),
-            )
+            QuestionSpeech(synthesizer=synthesizer, store=InMemorySpeechStore())
             if synthesizer is not None
             else None
         )
@@ -319,14 +314,7 @@ def test_speech_waits_for_the_questions_day_and_checks_ids(make: Any) -> None:
 # ── 조립 ──────────────────────────────────────────────────────────────────
 
 
-def test_only_a_real_transcriber_is_handed_to_handover() -> None:
-    real = OpenAISpeechTranscriber(FakeOpenAI())  # type: ignore[arg-type]
-    assert handover_transcriber(SimpleNamespace(transcriber=real)) is real  # type: ignore[arg-type]
-    fake = SimpleNamespace(transcriber=object())
-    assert handover_transcriber(fake) is None  # type: ignore[arg-type]
-
-
-def test_container_shares_live_speech_with_handover_only_when_configured() -> None:
+def test_container_gives_handover_live_speech_only_when_configured() -> None:
     base: dict[str, Any] = {
         "anthropic_api_key": None,
         "log_level": "WARNING",
@@ -338,9 +326,16 @@ def test_container_shares_live_speech_with_handover_only_when_configured() -> No
 
     live = build_container(Settings(ai_mode="live", openai_api_key="sk-test", **base))  # type: ignore[arg-type]
     assert isinstance(live.handover._transcriber, OpenAISpeechTranscriber)
-    assert live.handover._voice is live.speech
-    assert isinstance(live.speech._synthesizer, OpenAISpeechSynthesizer)
+    voice = live.handover._voice
+    assert isinstance(voice, QuestionSpeech)
+    assert isinstance(voice._synthesizer, OpenAISpeechSynthesizer)
     assert live.ai_status.transcriber == "live" and live.ai_status.speech == "live"
+    assert live.warnings == ()
+
+    keyless = build_container(Settings(ai_mode="live", openai_api_key=None, **base))  # type: ignore[arg-type]
+    assert keyless.handover._transcriber is None and keyless.handover._voice is None
+    assert keyless.ai_status.transcriber == "fake" and keyless.ai_status.speech == "off"
+    assert any("음성 인식 미설정" in w for w in keyless.warnings)
 
 
 async def test_adapter_sends_handover_terms_as_keywords_only() -> None:

@@ -11,16 +11,13 @@ import openai
 import pytest
 
 from app.application.errors import TranscriptionError
-from app.application.ports import AudioClip, TranscriptionRequest
-from app.domain.answer import TurnKind
-from app.domain.glossary import Glossary
+from app.application.ports import AudioClip
 from app.domain.usage import UsageSummary
-from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber, keywords, plausible
+from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber, clean_keywords, plausible
 from app.infrastructure.usage_ledger import InMemoryUsageLedger
-from tests.conftest import make_session
 
 CLIP = AudioClip(content=b"\x1aE\xdf\xa3", filename="a.webm", content_type="audio/webm")
-GLOSSARY = Glossary(terms=("SpO2", "객담", "수포음", "a<b", "x"))
+TERMS = ("SpO2", "건축과", "이행강제금", "a<b", "x")
 
 
 class FakeOpenAI:
@@ -43,28 +40,15 @@ class FakeOpenAI:
         return SimpleNamespace(text=self.text, usage=self.usage)
 
 
-def request(duration: float | None = 12.0) -> TranscriptionRequest:
-    question = make_session().questions[0].question
-    return TranscriptionRequest(
-        audio=CLIP,
-        glossary=GLOSSARY,
-        question=question,
-        turn_kind=TurnKind.MAIN,
-        turn_prompt=question.prompt,
-        attempt_number=1,
-        duration_sec=duration,
-    )
-
-
 async def test_recommended_model_gets_language_and_keywords_but_no_free_text_prompt() -> None:
     sdk = FakeOpenAI("객담 때문에 기도 청결을 먼저 봤어요.", usage=SimpleNamespace(seconds=12.0))
     ledger = InMemoryUsageLedger()
     stt = OpenAISpeechTranscriber(sdk, model="gpt-transcribe", ledger=ledger, timeout_sec=8)  # type: ignore[arg-type]
-    assert await stt.transcribe(request()) == "객담 때문에 기도 청결을 먼저 봤어요."
+    assert await stt.transcribe_audio(CLIP, TERMS, 12.0) == "객담 때문에 기도 청결을 먼저 봤어요."
     sent = sdk.calls[0]
-    assert sent["languages"] == ["ko"] and sent["keywords"] == ["SpO2", "객담", "수포음"]
+    assert sent["languages"] == ["ko"] and sent["keywords"] == ["SpO2", "건축과", "이행강제금"]
     assert "prompt" not in sent and "language" not in sent
-    assert sdk.options == {"timeout": 8, "max_retries": 0}  # 학생이 기다린다: 짧게, 재시도 없이
+    assert sdk.options == {"timeout": 8, "max_retries": 0}  # 전임자가 기다린다: 짧게, 재시도 없이
     (entry,) = ledger.entries()
     assert entry.provider == "openai" and entry.purpose == "음성 인식" and entry.ok
     assert entry.audio_seconds == 12.0 and entry.cost_usd == pytest.approx(12 / 60 * 0.0045)
@@ -76,10 +60,10 @@ async def test_recommended_model_gets_language_and_keywords_but_no_free_text_pro
 
 
 async def test_older_models_never_get_the_glossary_as_a_prompt() -> None:
-    """gpt-4o-transcribe는 용어집을 prompt로 받으면 침묵에서 그 용어로 답을 지어낸다(실측)."""
+    """gpt-4o-transcribe는 용어를 prompt로 받으면 침묵에서 그 용어로 답을 지어낸다(실측)."""
     sdk = FakeOpenAI("객담 때문이에요.")
     stt = OpenAISpeechTranscriber(sdk, model="gpt-4o-transcribe")  # type: ignore[arg-type]
-    await stt.transcribe(request())
+    await stt.transcribe_audio(CLIP, TERMS, 12.0)
     assert sdk.calls[0]["language"] == "ko"
     assert not {"prompt", "keywords", "languages"} & set(sdk.calls[0])
 
@@ -108,10 +92,10 @@ def test_implausible_transcripts_are_dropped(text: str, duration: float, kept: b
     assert plausible(text, duration) is kept
 
 
-async def test_a_fabricated_transcript_becomes_empty_so_the_student_records_again() -> None:
+async def test_a_fabricated_transcript_becomes_empty_so_the_answer_is_recorded_again() -> None:
     sdk = FakeOpenAI("Hallo.")
     stt = OpenAISpeechTranscriber(sdk, model="gpt-4o-transcribe")  # type: ignore[arg-type]
-    assert await stt.transcribe(request(6.0)) == ""
+    assert await stt.transcribe_audio(CLIP, TERMS, 6.0) == ""
 
 
 async def test_failure_is_a_transcription_error_and_is_logged_in_the_ledger() -> None:
@@ -120,11 +104,11 @@ async def test_failure_is_a_transcription_error_and_is_logged_in_the_ledger() ->
     ledger = InMemoryUsageLedger()
     stt = OpenAISpeechTranscriber(sdk, ledger=ledger)  # type: ignore[arg-type]
     with pytest.raises(TranscriptionError, match="APITimeoutError"):
-        await stt.transcribe(request())
+        await stt.transcribe_audio(CLIP, TERMS, 12.0)
     (entry,) = ledger.entries()
     assert not entry.ok and entry.error == "APITimeoutError" and entry.cost_usd == 0
 
 
 def test_keywords_skip_what_the_api_rejects() -> None:
-    assert keywords(GLOSSARY) == ["SpO2", "객담", "수포음"]
-    assert len(keywords(Glossary(terms=tuple(f"용어{n}" for n in range(200))))) == 60
+    assert clean_keywords(TERMS) == ["SpO2", "건축과", "이행강제금"]
+    assert len(clean_keywords([f"용어{n}" for n in range(200)])) == 60

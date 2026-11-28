@@ -6,7 +6,7 @@ AI는 포트(`HandoverAi`) 뒤에 있다. AI가 낸 꼬리질문의 인용과 �
 답 원문과 대조한다(직전 답·근거 답에 글자 그대로 있어야 한다). 꼬리질문·정리 문장·후임자 답의
 사실(숫자·날짜·부서명·직책·사람)도 여기서 마지막으로 근거와 대조한다(`app.domain.grounding`).
 녹음 답은 서버 음성 인식(`AnswerTranscriber`)이 기준이고, 실패하면 브라우저 받아쓰기로 이어 간다.
-질문 읽어 주기는 설명해봐와 같은 보관소(`QuestionVoice`)를 쓴다(API.md §8-4).
+질문 읽어 주기는 같은 문장을 한 번만 만드는 보관소(`QuestionVoice`)를 쓴다(API.md §8-4).
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ from app.domain.privacy import mask_text
 KST = timezone(timedelta(hours=9))  # 기관 현지 날짜. 한국은 일광 절약 시간이 없다
 _SEED_LOCK = "\0demo-seed"  # 인수인계 id와 겹치지 않는 잠금 이름
 _WORD = re.compile(r"[가-힣A-Za-z0-9]{2,}")
-# 서버 음성 인식의 바깥 시간 제한 = 어댑터 자체 제한(SEOLMYEONG_STT_TIMEOUT_SEC) + 여유.
+# 서버 음성 인식의 바깥 시간 제한 = 어댑터 자체 제한(NEOMGYEOJWO_STT_TIMEOUT_SEC) + 여유.
 # 어댑터가 먼저 끊어야 사용량 장부에 실패가 남는다. 이 여유는 어댑터가 멈췄을 때만 쓰인다.
 STT_GRACE_SEC = 2.0
 

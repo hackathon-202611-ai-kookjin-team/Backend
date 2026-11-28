@@ -1,12 +1,11 @@
-# 설명해봐 백엔드 — 한 프로세스(워커 1개)로 띄운다. 응시 상태를 프로세스가 들고 있어서 워커를 늘리면 안 된다.
+# 넘겨줘 백엔드 — 한 프로세스(워커 1개)로 띄운다. 인수인계마다의 잠금·읽어 주기 보관을 프로세스가 들고 있어서 워커를 늘리면 안 된다.
 FROM python:3.12-slim-bookworm
 
-# 한글·워드·발표 파일을 PDF로 바꾸는 LibreOffice와 한글 글꼴,
-# 응시 녹화를 다시 인코딩 없이 옮겨 담는 ffmpeg(탐색·길이 정보)
+# 한글·워드·발표 파일을 PDF로 바꾸는 LibreOffice와 한글 글꼴, 상태 확인용 curl
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer libreoffice-impress libreoffice-calc \
-      fonts-nanum fonts-noto-cjk curl ffmpeg \
+      fonts-nanum fonts-noto-cjk curl \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
@@ -18,12 +17,12 @@ RUN uv sync --frozen --no-dev
 
 COPY app ./app
 
-# 응시·과제·녹음·쪽 그림·응시 녹화와 AI 사용량 기록은 볼륨(/data)에 둔다
-ENV SEOLMYEONG_DATA_DIR=/data/store \
-    SEOLMYEONG_USAGE_LEDGER_PATH=/data/usage/ledger.jsonl \
+# 인수인계·올린 문서·녹음·쪽 그림·읽어 준 소리와 AI 사용량 기록은 볼륨(/data)에 둔다
+ENV NEOMGYEOJWO_DATA_DIR=/data/store \
+    NEOMGYEOJWO_USAGE_LEDGER_PATH=/data/usage/ledger.jsonl \
     HOME=/tmp
-RUN mkdir -p /data && useradd --system --uid 10001 seolmyeong && chown -R seolmyeong /data
-USER seolmyeong
+RUN mkdir -p /data && useradd --system --uid 10001 neomgyeojwo && chown -R neomgyeojwo /data
+USER neomgyeojwo
 VOLUME /data
 EXPOSE 8000
 

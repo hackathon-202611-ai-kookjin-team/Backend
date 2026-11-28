@@ -72,7 +72,7 @@ class JsonlUsageLedger:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
                 with self._path.open("a", encoding="utf-8") as fh:
                     fh.write(line + "\n")
-            except OSError as exc:  # 장부를 못 써도 시험은 계속돼야 한다
+            except OSError as exc:  # 장부를 못 써도 인터뷰는 계속돼야 한다
                 logger.warning("사용량 장부 기록 실패: %s", exc)
 
     def entries(self) -> list[UsageEntry]:

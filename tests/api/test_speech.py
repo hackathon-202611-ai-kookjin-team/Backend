@@ -1,27 +1,25 @@
-"""질문 읽어 주기(음성 합성): 주소·보관·보이는 규칙·실패해도 시험은 계속. 가짜 합성기로만 검증한다."""
+"""질문 읽어 주기(음성 합성): 보관·미리 만들기·실패해도 인터뷰는 계속. 가짜 합성기로만 검증한다.
+
+넘겨줘 경로(`…/turns/{turn_id}/speech`)는 `test_handover_speech.py`에서 본다.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import time
-from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import openai
 import pytest
-from fastapi.testclient import TestClient
 
 from app.application.errors import SpeechSynthesisError
 from app.application.ports import SpeechClip
-from app.application.use_cases.speech import FIXED_LINES, QuestionSpeech
+from app.application.use_cases.speech import QuestionSpeech
 from app.infrastructure.ai.openai_tts import INSTRUCTIONS, OpenAISpeechSynthesizer
 from app.infrastructure.ai.speech_text import for_speech, mp3_duration_ms
-from app.infrastructure.persistence import InMemorySessionRepository, InMemorySpeechStore
+from app.infrastructure.persistence import InMemorySpeechStore
 from app.infrastructure.usage_ledger import InMemoryUsageLedger
-from tests.api.test_flow import answer, make_client, start
-from tests.api.test_professor_control import create, upload
 
 
 class FakeSynthesizer:
@@ -39,144 +37,36 @@ class FakeSynthesizer:
         return SpeechClip(content=f"mp3:{text}".encode(), duration_ms=1000 + len(text))
 
 
-@pytest.fixture
-def client() -> Iterator[TestClient]:
-    with make_client() as c:
-        yield c
+async def test_without_a_synthesizer_there_is_no_speech() -> None:
+    speech = QuestionSpeech(synthesizer=None, store=InMemorySpeechStore())
+    assert not speech.available
+    assert await speech.clip("어느 부서로 보내나요?") is None
+    speech.warm(["어느 부서로 보내나요?"])  # 아무 일도 하지 않는다
 
 
-def with_voice(client: TestClient, **kw: Any) -> FakeSynthesizer:
-    synthesizer = FakeSynthesizer(**kw)
-    client.app.state.container.speech._synthesizer = synthesizer  # type: ignore[attr-defined]
-    return synthesizer
+async def test_failed_sentences_are_not_retried_right_away_and_successes_are_kept() -> None:
+    store = InMemorySpeechStore()
+    failing = FakeSynthesizer(fail=True)
+    speech = QuestionSpeech(synthesizer=failing, store=store)
+    assert await speech.clip("이관 기준은요?") is None  # 실패해도 예외 없이 None(글로 계속)
+    assert await speech.clip("이관 기준은요?") is None
+    assert failing.texts == ["이관 기준은요?"]  # 방금 실패한 문장은 잠깐 동안 다시 시도하지 않는다
 
-
-def settle(synthesizer: FakeSynthesizer, count: int) -> None:
-    for _ in range(200):
-        if len(synthesizer.texts) >= count:
-            return
-        time.sleep(0.005)
-    raise AssertionError(f"미리 만들기가 {count}개에 이르지 않았다: {synthesizer.texts}")
-
-
-def test_without_a_synthesizer_there_is_no_speech_and_nothing_breaks(client: TestClient) -> None:
-    assert client.get("/api/health").json()["ai"]["speech"] == "off"
-    session = start(client, mode="demo")
-    q = session["questions"][0]
-    assert q["speech_url"] is None and q["turns"][0]["speech_url"] is None
-    r = client.get(f"/api/sessions/{session['id']}/questions/{q['id']}/speech")
-    assert r.status_code == 404 and r.json()["code"] == "SPEECH_NOT_AVAILABLE"
-    lines = client.get("/api/speech/lines").json()
-    assert [x["id"] for x in lines] == list(FIXED_LINES) and all(
-        x["speech_url"] is None for x in lines
-    )
-    done = answer(
-        client, session["id"], q["id"], q["turns"][0]["id"], text="단어를 정규화해서 세요."
-    )
-    assert done.status_code == 200 and done.json()["next_turn"]["speech_url"] is None
-
-
-def test_question_speech_is_served_cached_and_prewarmed(client: TestClient) -> None:
-    voice = with_voice(client)
-    session = start(client, mode="demo")
-    q = session["questions"][0]
-    url = q["speech_url"]
-    assert url == q["turns"][0]["speech_url"]
-    assert url.startswith(
-        f"/api/sessions/{session['id']}/questions/{q['id']}/turns/{q['id']}-t1/speech?v="
-    )
-    settle(voice, 3)  # 세 질문을 뒤에서 미리 만든다
-    made = len(voice.texts)
-    r = client.get(url)
-    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"
-    assert r.content == f"mp3:{q['prompt']}".encode()  # 읽는 말은 질문 문장 그대로
-    assert int(r.headers["x-speech-duration-ms"]) == 1000 + len(q["prompt"])
-    again = client.get(
-        f"/api/sessions/{session['id']}/questions/{q['id']}/speech"
-    )  # 질문 단위 주소
-    assert again.content == r.content and len(voice.texts) == made  # 다시 만들지 않는다
-    refreshed = client.get(f"/api/sessions/{session['id']}").json()["questions"][0]
-    assert refreshed["speech_duration_ms"] == 1000 + len(q["prompt"])  # 만든 뒤에는 길이를 안다
-    other = start(client, mode="demo", student_name="같은 과제를 낸 학생")
-    time.sleep(0.05)
-    assert len(voice.texts) == made  # 같은 문장은 학생이 달라도 한 번만
-    assert client.get(other["questions"][0]["speech_url"]).content == r.content
-
-
-def test_follow_up_speech_is_available_as_soon_as_the_follow_up_exists(client: TestClient) -> None:
-    voice = with_voice(client)
-    session = start(client, mode="demo")
-    q = session["questions"][0]
-    r = answer(client, session["id"], q["id"], q["turns"][0]["id"], text="단어를 정규화해서 세요.")
-    follow = r.json()["next_turn"]
-    assert follow["speech_url"] and follow["id"] in follow["speech_url"]
-    audio = client.get(follow["speech_url"])
-    assert audio.status_code == 200 and audio.content == f"mp3:{follow['prompt']}".encode()
-    assert voice.texts.count(follow["prompt"]) == 1  # 미리 만들기와 요청이 겹쳐도 한 번만
-    missing = client.get(f"/api/sessions/{session['id']}/questions/{q['id']}/turns/nope/speech")
-    assert missing.status_code == 404 and missing.json()["code"] == "TURN_NOT_FOUND"
-
-
-def test_students_cannot_hear_what_they_cannot_see_yet(client: TestClient) -> None:
-    with_voice(client)
-    session = start(client, mode="demo")
-    first, second = session["questions"][:2]
-    ahead = client.get(second["speech_url"])
-    assert (
-        ahead.status_code == 404 and ahead.json()["code"] == "SPEECH_NOT_AVAILABLE"
-    )  # 아직 차례가 아니다
-    turn = first["turns"][0]["id"]
-    while turn:
-        r = answer(client, session["id"], first["id"], turn, text="단어를 정규화해서 세요.")
-        turn = (r.json()["next_turn"] or {}).get("id")
-    assert client.get(second["speech_url"]).status_code == 200  # 앞 질문을 끝내면 들을 수 있다
-    review = create(client, review_mode="review")
-    waiting = upload(client, review["id"], "검수 대기 학생")
-    assert waiting["status"] == "awaiting_review" and waiting["questions"] == []
-    queue = client.get(f"/api/assignments/{review['id']}/review").json()
-    item = queue["groups"][0]["items"][0]
-    hidden = client.get(f"/api/sessions/{waiting['id']}/questions/{item['question_id']}/speech")
-    assert hidden.status_code == 404  # 검수 대기 중에는 아무것도 들려주지 않는다
-    client.post(f"/api/assignments/{review['id']}/review/approve")
-    opened = client.get(f"/api/sessions/{waiting['id']}").json()
-    assert client.get(opened["questions"][0]["speech_url"]).status_code == 200
-
-
-def test_synthesis_failure_never_blocks_the_exam(client: TestClient) -> None:
-    voice = with_voice(client, fail=True)
-    session = start(client, mode="demo")  # 미리 만들기가 실패해도 세션은 열린다
-    q = session["questions"][0]
-    settle(voice, 3)
-    tried = len(voice.texts)
-    r = client.get(q["speech_url"])
-    assert r.status_code == 404 and r.json()["code"] == "SPEECH_NOT_AVAILABLE"
-    assert "글로 진행" in r.json()["message"]
-    assert len(voice.texts) == tried  # 방금 실패한 문장은 잠깐 동안 다시 시도하지 않는다
-    done = answer(
-        client, session["id"], q["id"], q["turns"][0]["id"], text="단어를 정규화해서 세요."
-    )
-    assert done.status_code == 200 and done.json()["next_turn"] is not None  # 글로는 그대로 진행
-
-
-def test_fixed_lines_are_listed_and_served(client: TestClient) -> None:
-    voice = with_voice(client)
-    lines = client.get("/api/speech/lines").json()
-    practice = next(x for x in lines if x["id"] == "practice")
-    assert practice["text"] == "오늘 아침에 무엇을 먹었는지, 생각나는 대로 말해 주세요."
-    audio = client.get(practice["speech_url"])
-    assert audio.status_code == 200 and audio.content == f"mp3:{practice['text']}".encode()
-    client.get(practice["speech_url"])
-    assert voice.texts.count(practice["text"]) == 1
-    assert client.get("/api/speech/lines/nope").status_code == 404
-    listed = client.get("/api/speech/lines").json()
-    assert next(x for x in listed if x["id"] == "practice")["speech_duration_ms"] is not None
+    voice = FakeSynthesizer()
+    speech = QuestionSpeech(synthesizer=voice, store=store)
+    speech.warm(["누구에게 넘기나요?", " "])  # 뒤에서 미리 만든다(빈 문장은 건너뛴다)
+    for _ in range(100):
+        if voice.texts:
+            break
+        await asyncio.sleep(0.005)
+    clip = await speech.clip("누구에게 넘기나요?")
+    assert clip is not None and clip.content == "mp3:누구에게 넘기나요?".encode()
+    assert voice.texts == ["누구에게 넘기나요?"]  # 보관된 소리를 다시 쓴다
 
 
 async def test_concurrent_requests_for_one_sentence_make_it_once() -> None:
     voice = FakeSynthesizer(delay=0.02)
-    speech = QuestionSpeech(
-        synthesizer=voice, store=InMemorySpeechStore(), sessions=InMemorySessionRepository()
-    )
+    speech = QuestionSpeech(synthesizer=voice, store=InMemorySpeechStore())
     clips = await asyncio.gather(
         *(speech.clip("표시한 표에서  근거는 무엇인가요?") for _ in range(5))
     )

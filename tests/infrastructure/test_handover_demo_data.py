@@ -18,9 +18,9 @@ import pytest
 from pypdf import PdfReader
 
 from app.domain.grounding import contains, extract_claims, has_number
-from app.infrastructure.sources.samples import SAMPLE_DATA_DIR
+from app.infrastructure.ai.scripted_handover import DEFAULT_DEMO_DIR
 
-DEMO_DIR = SAMPLE_DATA_DIR / "handover_demo"
+DEMO_DIR = DEFAULT_DEMO_DIR
 
 KINDS = {"exception", "people", "schedule", "mistake", "practice"}
 SECTIONS = {"procedure", "exceptions", "people", "schedule", "mistakes"}

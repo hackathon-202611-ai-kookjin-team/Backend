@@ -1,4 +1,4 @@
-"""디스크에 남는 저장소(개발 서버용). 서버를 다시 켜도(`--reload` 포함) 응시가 이어진다.
+"""디스크에 남는 저장소(개발 서버용). 서버를 다시 켜도(`--reload` 포함) 인수인계가 이어진다.
 
 메모리 저장소를 그대로 쓰고, 바뀐 항목만 한 파일씩 `data_dir` 아래에 적는다. 쓰기는 임시 파일에 쓴 뒤
 이름을 바꿔(원자적) 반쯤 쓴 파일이 남지 않는다. 켤 때 폴더를 읽어 메모리를 채운다.
@@ -24,33 +24,16 @@ import shutil
 import threading
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from app.application.handover_ports import StoredFile
-from app.application.ports import AudioClip, SpeechClip
-from app.application.use_cases.session_start import PendingStart, PendingStatus
-from app.domain.assignment import Assignment
-from app.domain.course_notes import CourseNotes, course_key
-from app.domain.exam import DeviceBinding, Frame, Observation, PairToken
+from app.application.ports import SpeechClip
 from app.domain.handover import Handover
-from app.domain.profile import ProfessorProfile
-from app.domain.session import Session
-from app.infrastructure.exam_stores import (
-    InMemoryFrameStore,
-    InMemoryObservationLog,
-    InMemoryPairingStore,
-)
 from app.infrastructure.handover_store import InMemoryHandoverRepository
 from app.infrastructure.page_images import InMemoryPageImageStore
 from app.infrastructure.persistence import (
-    InMemoryAssignmentRepository,
-    InMemoryAudioStore,
-    InMemoryCourseNotesRepository,
-    InMemorySessionRepository,
     InMemorySpeechStore,
-    InMemoryStartRegistry,
 )
 
 logger = logging.getLogger(__name__)
@@ -190,94 +173,6 @@ class PickleFolder:
             yield key, value
 
 
-class FileSessionRepository(InMemorySessionRepository):
-    def __init__(self, root: Path) -> None:
-        super().__init__()
-        self._files = PickleFolder(root)
-        for key, session in self._files.load():
-            if isinstance(session, Session):
-                self._sessions[key] = session
-        self._write_lock = threading.Lock()
-
-    def _flush(self, session_id: str) -> None:
-        with self._write_lock:
-            with self._lock:
-                stored = self._sessions.get(session_id)
-            if stored is not None:
-                self._files.write(session_id, stored)
-
-    def add(self, session: Session) -> None:
-        super().add(session)
-        self._flush(session.id)
-
-    def save(self, session: Session) -> None:
-        super().save(session)
-        self._flush(session.id)
-
-    def remove(self, session_id: str) -> None:
-        super().remove(session_id)
-        self._files.delete(session_id)
-
-
-class FileAssignmentRepository(InMemoryAssignmentRepository):
-    def __init__(self, root: Path) -> None:
-        super().__init__()
-        self._files = PickleFolder(root)
-        for key, assignment in self._files.load():
-            if isinstance(assignment, Assignment):
-                # 배점이 생기기 전에 저장된 과제는 고르게 나눈 배점으로 읽는다(채점 설정은 기본값)
-                self._items[key] = assignment.with_weights_filled()
-
-    def add(self, assignment: Assignment) -> None:
-        super().add(assignment)
-        self._files.write(assignment.id, assignment)
-
-    def save(self, assignment: Assignment) -> None:
-        super().save(assignment)
-        self._files.write(assignment.id, assignment)
-
-    def remove(self, assignment_id: str) -> None:
-        super().remove(assignment_id)
-        self._files.delete(assignment_id)
-
-
-class FileStartRegistry(InMemoryStartRegistry):
-    """접수 기록과 멱등 키를 디스크에도 적는다. 켤 때 `generating`으로 남은 접수는 실패로 돌린다
-    (질문을 만들던 서버가 꺼졌다 — 그대로 두면 학생 화면이 끝없이 기다린다)."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__()
-        self._pending_files = PickleFolder(root / "pending")
-        self._key_files = PickleFolder(root / "keys")
-        for _, pending in self._pending_files.load():
-            if not isinstance(pending, PendingStart):
-                continue
-            if pending.status is PendingStatus.GENERATING:
-                pending.interrupted()
-                self._pending_files.write(pending.session_id, pending)
-                logger.warning("멈춘 질문 생성 접수 %s을(를) 실패로 돌렸습니다", pending.session_id)
-            super().save_pending(pending)
-        for key, session_id in self._key_files.load():
-            if isinstance(session_id, str):
-                super().bind_key(key, session_id)
-
-    def save_pending(self, pending: PendingStart) -> None:
-        super().save_pending(pending)
-        self._pending_files.write(pending.session_id, pending)
-
-    def drop_pending(self, session_id: str) -> None:
-        super().drop_pending(session_id)
-        self._pending_files.delete(session_id)
-
-    def bind_key(self, key: str, session_id: str) -> None:
-        super().bind_key(key, session_id)
-        self._key_files.write(key, session_id)
-
-    def unbind_key(self, key: str) -> None:
-        super().unbind_key(key)
-        self._key_files.delete(key)
-
-
 class FileSpeechStore(InMemorySpeechStore):
     """읽어 준 소리를 디스크에도 둔다 — 서버를 다시 켜도 같은 문장을 다시 만들지 않는다."""
 
@@ -291,46 +186,6 @@ class FileSpeechStore(InMemorySpeechStore):
     def put(self, key: str, clip: SpeechClip) -> None:
         super().put(key, clip)
         self._files.write(key, clip)
-
-
-class FileProfileStore:
-    """`ProfileStore` 구현."""
-
-    KEY = "profile"
-
-    def __init__(self, root: Path) -> None:
-        self._files = PickleFolder(root)
-        self._profile: ProfessorProfile | None = None
-        for _, value in self._files.load():
-            if isinstance(value, ProfessorProfile):
-                self._profile = value
-
-    def get(self) -> ProfessorProfile | None:
-        return self._profile
-
-    def save(self, profile: ProfessorProfile) -> None:
-        self._profile = profile
-        self._files.write(self.KEY, profile)
-
-
-class FileAudioStore(InMemoryAudioStore):
-    def __init__(self, root: Path, max_total_bytes: int = 300_000_000) -> None:
-        super().__init__(max_total_bytes=max_total_bytes)
-        self._files = PickleFolder(root)
-        for key, clip in self._files.load():
-            if isinstance(clip, AudioClip):
-                super().put(key, clip)
-
-    def put(self, audio_id: str, clip: AudioClip) -> None:
-        before = self._keys()
-        super().put(audio_id, clip)
-        self._files.write(audio_id, clip)
-        for evicted in before - self._keys():
-            self._files.delete(evicted)
-
-    def _keys(self) -> set[str]:
-        with self._lock:
-            return set(self._clips)
 
 
 class FilePageImageStore(InMemoryPageImageStore):
@@ -353,95 +208,6 @@ class FilePageImageStore(InMemoryPageImageStore):
     def _keys(self) -> set[str]:
         with self._lock:
             return set(self._originals)
-
-
-class FileFrameStore(InMemoryFrameStore):
-    def __init__(self, root: Path, capacity_per_channel: int = 600) -> None:
-        super().__init__(capacity_per_channel=capacity_per_channel)
-        self._files = PickleFolder(root)
-        for _, frame in self._files.load():
-            if isinstance(frame, Frame):
-                super().put(frame)
-
-    def put(self, frame: Frame) -> None:
-        before = self._keys()
-        super().put(frame)
-        self._files.write(frame.id, frame)
-        for evicted in before - self._keys():
-            self._files.delete(evicted)
-
-    def _keys(self) -> set[str]:
-        with self._lock:
-            return set(self._index)
-
-
-class FileObservationLog(InMemoryObservationLog):
-    """세션마다 파일 하나(그 세션의 관찰 전체)."""
-
-    def __init__(self, root: Path, capacity_per_session: int = 2_000) -> None:
-        super().__init__(capacity_per_session=capacity_per_session)
-        self._files = PickleFolder(root)
-        for key, items in self._files.load():
-            if isinstance(items, list):
-                super().append(key, [o for o in items if isinstance(o, Observation)])
-
-    def append(self, session_id: str, observations: list[Observation]) -> int:
-        count = super().append(session_id, observations)
-        self._files.write(session_id, self.list(session_id))
-        return count
-
-
-class FilePairingStore(InMemoryPairingStore):
-    """측면 카메라 페어링을 디스크에 남긴다 — 서버를 다시 켜도(코드 갱신·도커 재배포) 휴대폰이 끊기지 않게.
-
-    - 기기(`DeviceBinding`, 업로드 토큰): 업로드 토큰마다 파일 하나. 휴대폰은 같은 토큰으로 계속 올린다.
-    - QR 토큰(`PairToken`, 약 10분·일회용): 토큰마다 파일 하나. 쓰면 지우고, 켤 때 만료된 것은 지운다.
-    """
-
-    def __init__(self, root: Path, *, now: datetime | None = None) -> None:
-        super().__init__()
-        self._token_files = PickleFolder(root / "tokens")
-        self._device_files = PickleFolder(root / "devices")
-        current = now or datetime.now(UTC)
-        for key, token in self._token_files.load():
-            if isinstance(token, PairToken) and token.expires_at >= current:
-                self._tokens[key] = token
-            else:
-                self._token_files.delete(key)
-        for key, device in self._device_files.load():
-            if isinstance(device, DeviceBinding):
-                self._devices[key] = device
-
-    def save_token(self, token: PairToken) -> None:
-        super().save_token(token)
-        self._token_files.write(token.token, token)
-
-    def take_token(self, token: str) -> PairToken | None:
-        taken = super().take_token(
-            token
-        )  # 꺼내기는 메모리에서 원자적 — 같은 토큰을 두 번 쓸 수 없다
-        if taken is not None:
-            self._token_files.delete(token)
-        return taken
-
-    def save_device(self, device: DeviceBinding) -> None:
-        super().save_device(device)
-        self._device_files.write(device.upload_token, device)
-
-
-class FileCourseNotesRepository(InMemoryCourseNotesRepository):
-    """수업마다 파일 하나(그 수업의 노트 전체)."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__()
-        self._files = PickleFolder(root)
-        for _, notes in self._files.load():
-            if isinstance(notes, CourseNotes):
-                super().save(notes)
-
-    def save(self, notes: CourseNotes) -> None:
-        super().save(notes)
-        self._files.write(course_key(notes.course), self.get(notes.course))
 
 
 class FileHandoverRepository(InMemoryHandoverRepository):

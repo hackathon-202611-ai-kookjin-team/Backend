@@ -1,6 +1,7 @@
 """넘겨줘 메모리 저장소. 스레드 안전하며, 저장할 때 복사본을 보관해 별칭 문제를 막는다.
 
-문서·녹음 바이트도 메모리에 둔다. 디스크 저장소(`SEOLMYEONG_STORE=file`)는 다음 작업에서 같은 포트로 붙인다.
+문서·녹음 바이트도 메모리에 둔다. 디스크 저장소(`NEOMGYEOJWO_STORE=file`, 기본)는 이것을 감싼
+`file_stores.FileHandoverRepository`다.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 [project]
-name = "seolmyeong-backend"
+name = "neomgyeojwo-backend"
 version = "0.1.0"
-description = "설명해봐 — 제출물 기반 구술 이해도 확인 서비스 백엔드"
+description = "넘겨줘 — 전임자 인터뷰형 인수인계 서비스 백엔드"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

@@ -1,8 +1,8 @@
 """넘겨줘 문서 → 쪽 그림 + 쪽 글자 + 글 블록(`DocumentPages` 구현).
 
-설명해봐 제출물과 같은 부품을 쓴다: `to_pdf`(PDF 그대로, 한글·워드는 LibreOffice, 사진은 한 쪽 PDF),
+쪽 부품을 쓴다: `to_pdf`(PDF 그대로, 한글·워드는 LibreOffice, 사진은 한 쪽 PDF),
 `render_png`(쪽 그림), `analyze_page`(문단·표·그림 상자). 쪽 그림은 `PageImageStore`에
-`{key}/pages/{쪽}`으로 둔다 — 키에 인수인계·문서 id가 들어가 다른 문서·세션 그림과 겹치지 않는다.
+`{key}/pages/{쪽}`으로 둔다 — 키에 인수인계·문서 id가 들어가 다른 문서 그림과 겹치지 않는다.
 바꾸지 못하면 None을 돌려주고 까닭은 로그에만 남긴다(그 문서만 failed, 요청은 계속, SPEC §7).
 
 상자 찾기(`analyze_page`, 표 찾기가 쪽마다 0.5초 안팎)는 PDF 내용 해시로 몇 개 기억해 둔다 — 시연

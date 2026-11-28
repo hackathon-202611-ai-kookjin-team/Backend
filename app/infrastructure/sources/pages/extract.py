@@ -34,20 +34,7 @@ CAPTION_GAP = 0.05
 _PAGE_NUMBER = re.compile(r"^[\s\-–—(]*\d+[\s\-–—)]*(/\s*\d+)?\s*(쪽|페이지|page)?\s*$", re.I)
 _CAPTION = re.compile(r"^\s*(그림|도표|사진|figure|fig\.?|chart|graph|그래프)\s*\d*", re.I)
 _HEADING_NUMBER = re.compile(r"^\s*(\d+|[IVX]+|[가-하])[.)]\s+\S")
-_CAPTION_NUMBER = re.compile(r"^\s*(?:표|그림|table|figure|fig\.?)\s*(\d+)", re.I)
 _TABLE_CAPTION = re.compile(r"^\s*(표|table)\s*\d+", re.I)
-_ORDINALS = (
-    "첫째",
-    "둘째",
-    "셋째",
-    "넷째",
-    "다섯째",
-    "여섯째",
-    "일곱째",
-    "여덟째",
-    "아홉째",
-    "열째",
-)
 
 
 @dataclass(slots=True)
@@ -368,51 +355,3 @@ def _attach_captions(texts: list[RawBlock], regions: list[RawBlock], height: flo
 
 
 # ── 이름표 ───────────────────────────────────────────────────────────────
-
-
-def ordinal(n: int) -> str:
-    return _ORDINALS[n - 1] if 1 <= n <= len(_ORDINALS) else f"{n}번째"
-
-
-def page_prefix(page: int, landscape: bool) -> str:
-    return f"{page}번 슬라이드" if landscape else f"{page}쪽"
-
-
-def label_blocks(
-    blocks: list[RawBlock],
-    page: int,
-    landscape: bool,
-    counters: dict[BlockKind, int] | None = None,
-) -> list[str]:
-    """블록마다 사람이 읽는 위치 이름표.
-
-    표·그림 번호는 캡션("표 3.")에 번호가 있으면 그것을, 없으면 문서 전체에서 센 번호를 쓴다
-    (`counters`를 쪽마다 넘겨 이어 센다).
-    """
-    prefix = page_prefix(page, landscape)
-    counters = counters if counters is not None else {}
-    paragraphs = 0
-    labels: list[str] = []
-    titled = page != 1  # 문서 제목은 1쪽 첫 제목뿐, 나머지는 소제목
-    for block in blocks:
-        if block.kind in (BlockKind.TABLE, BlockKind.FIGURE):
-            counters[block.kind] = counters.get(block.kind, 0) + 1
-            name = "표" if block.kind is BlockKind.TABLE else "그림"
-            numbered = _CAPTION_NUMBER.match(block.text)
-            number = int(numbered.group(1)) if numbered else counters[block.kind]
-            counters[block.kind] = max(counters[block.kind], number)
-            labels.append(f"{prefix} {name} {number}")
-        elif block.heading:
-            labels.append(
-                f"{prefix} {'소제목' if titled else '제목'}"
-                + (f" '{_short(block.text)}'" if titled else "")
-            )
-            titled = True
-        else:
-            paragraphs += 1
-            labels.append(f"{prefix} {ordinal(paragraphs)} 문단")
-    return labels
-
-
-def _short(text: str, width: int = 12) -> str:
-    return text if len(text) <= width else text[: width - 1].rstrip() + "…"

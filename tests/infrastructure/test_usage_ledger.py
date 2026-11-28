@@ -1,4 +1,4 @@
-"""사용량 장부: Claude 응답의 usage 기록, 단가 계산, JSONL 왕복, GET /api/usage."""
+"""사용량 장부: Claude 응답의 usage 기록, 단가 계산, JSONL 왕복, 터미널 보고서. API로는 내보내지 않는다."""
 
 from __future__ import annotations
 
@@ -12,12 +12,10 @@ import pytest
 from app.domain.usage import UsageEntry, UsageSummary, price_for
 from app.infrastructure.ai.claude_client import ClaudeCallError, ClaudeJsonClient
 from app.infrastructure.usage_ledger import InMemoryUsageLedger, JsonlUsageLedger
-from tests.api.test_flow import make_client
+from tests.api.client import make_client
 from tools.usage_report import report
 
 AT = datetime(2026, 11, 26, 3, 0, tzinfo=UTC)
-PROF = {"Authorization": "Bearer prof-secret"}
-OPEN: dict[str, Any] = {"usage_api_enabled": True, "professor_token": "prof-secret"}
 
 
 def _entry(**kw: Any) -> UsageEntry:
@@ -121,18 +119,7 @@ async def test_client_records_usage_even_for_unusable_responses() -> None:
     assert first.ok and not second.ok and second.purpose == "답변 평가"
 
 
-def test_usage_endpoint_reports_estimate_and_remaining(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.jsonl"
-    JsonlUsageLedger(path).record(_entry())
-    with make_client(usage_ledger_path=str(path), credit_start_usd=50.0, **OPEN) as client:
-        body = client.get("/api/usage", headers=PROF).json()
-    assert body["calls"] == 1 and body["estimated_spend_usd"] == pytest.approx(6.0)
-    assert body["estimated_remaining_usd"] == pytest.approx(44.0)
-    assert body["by_purpose"][0]["key"] == "질문 생성"
-    assert "추정치" in body["note"]
-
-
-def test_usage_endpoint_counts_speech_separately_from_anthropic(tmp_path: Path) -> None:
+def test_summary_counts_speech_separately_from_anthropic(tmp_path: Path) -> None:
     path = tmp_path / "ledger.jsonl"
     ledger = JsonlUsageLedger(path)
     ledger.record(_entry())
@@ -146,40 +133,24 @@ def test_usage_endpoint_counts_speech_separately_from_anthropic(tmp_path: Path) 
     )  # fmt: skip
     again = ledger.entries()
     assert [e.provider for e in again] == ["anthropic", "openai", "openai"]  # 왕복해도 남는다
-    with make_client(usage_ledger_path=str(path), credit_start_usd=50.0, **OPEN) as client:
-        body = client.get("/api/usage", headers=PROF).json()
-    assert body["calls"] == 1 and body["estimated_spend_usd"] == pytest.approx(6.0)  # Anthropic만
-    assert body["estimated_remaining_usd"] == pytest.approx(44.0)
-    speech = body["speech"]
-    assert speech["calls"] == 2 and speech["audio_seconds"] == 180.0
-    assert speech["estimated_spend_usd"] == pytest.approx(2 * 0.0045 + 0.015, abs=1e-4)
-    assert {p["key"] for p in speech["by_purpose"]} == {"음성 인식", "음성 합성"}
+    summary = UsageSummary.of(again, credit_start_usd=50.0)
+    assert summary.calls == 1 and summary.estimated_spend_usd == pytest.approx(6.0)  # Anthropic만
+    assert summary.estimated_remaining_usd == pytest.approx(44.0)
+    assert summary.speech_totals.calls == 2 and summary.speech_totals.audio_seconds == 180.0
+    assert summary.speech_totals.cost_usd == pytest.approx(2 * 0.0045 + 0.015, abs=1e-4)
+    assert {p.purpose for p in summary.speech_by_purpose} == {"음성 인식", "음성 합성"}
 
 
-def test_usage_is_not_exposed_unless_enabled_and_authorized(tmp_path: Path) -> None:
-    """AI 사용량(호출 수·비용·남은 금액)은 밖에 보이지 않는다: 기본은 404, 켜도 교수 토큰이 있어야 한다."""
+def test_usage_is_not_exposed_over_the_api(tmp_path: Path) -> None:
+    """AI 사용량(호출 수·비용·남은 금액)은 밖에 보이지 않는다: 경로가 없고, 다른 응답에도 실리지 않는다."""
     path = tmp_path / "ledger.jsonl"
     JsonlUsageLedger(path).record(_entry())
-    with make_client(usage_ledger_path=str(path)) as client:  # 기본값
+    with make_client(usage_ledger_path=str(path)) as client:
         hidden = client.get("/api/usage")
         assert hidden.status_code == 404 and hidden.json()["code"] == "NOT_FOUND"
-    with make_client(usage_ledger_path=str(path), professor_token="prof-secret") as client:
-        assert (
-            client.get("/api/usage", headers=PROF).status_code == 404
-        )  # 교수라도 꺼져 있으면 없다
-    with make_client(usage_ledger_path=str(path), usage_api_enabled=True) as client:
-        denied = client.get("/api/usage")  # 켰지만 교수 토큰을 설정하지 않은 서버: 열리지 않는다
-        assert denied.status_code == 401 and denied.json()["code"] == "PROFESSOR_UNAUTHORIZED"
-    with make_client(usage_ledger_path=str(path), **OPEN) as client:
-        assert client.get("/api/usage").status_code == 401
-        assert client.get("/api/usage", headers=PROF).status_code == 200
-        # 다른 응답에는 사용량·비용·남은 금액이 실리지 않는다
-        for other in ("/api/health", "/api/profile", "/api/samples", "/api/speech/lines"):
-            text = client.get(other).text
-            assert not any(word in text for word in ("cost_usd", "spend", "credit", "estimated_"))
-        seeded = client.post("/api/demo/seed", headers=PROF).text
-        listed = client.get("/api/assignments", headers=PROF).text
-        assert not any(w in seeded + listed for w in ("cost_usd", "spend", "credit"))
+        health = client.get("/api/health").text
+        seeded = client.post("/api/demo/handover-seed").text
+        assert not any(w in health + seeded for w in ("cost_usd", "spend", "credit", "estimated_"))
 
 
 def test_usage_report_cli_prints_totals_from_the_ledger(tmp_path: Path) -> None:

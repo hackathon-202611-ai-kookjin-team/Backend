@@ -3,7 +3,7 @@
 목소리는 `marin`이 기본이다 — 팀이 비교 샘플을 직접 듣고 가장 자연스럽다고 골랐다(2026-11-26).
 같은 문장들을 읽혀 다시 받아써 본 측정에서는 `cedar`가 용어("당량점")·숫자·단위("38.4℃", "SpO2 91%")를
 가장 또렷하게 읽었고 `marin`은 낱말이 뭉개진 곳이 있었다. 알아듣기 어렵다는 말이 나오면
-`SEOLMYEONG_TTS_VOICE=cedar`로 바꾼다.
+`NEOMGYEOJWO_TTS_VOICE=cedar`로 바꾼다.
 """
 
 from __future__ import annotations

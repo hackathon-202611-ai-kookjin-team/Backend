@@ -17,9 +17,9 @@ from fastapi.exceptions import RequestValidationError
 
 from app.api import schemas_handover as s
 from app.api.deps import ContainerDep, read_audio, read_limited
-from app.api.routers.student import speech_response
 from app.application.errors import InvalidSourceError
 from app.application.handover_ports import StoredFile
+from app.application.ports import SpeechClip
 from app.application.use_cases.handover import (
     AnswerCommand,
     AnswerResult,
@@ -60,6 +60,14 @@ def require_handover_token(request: Request) -> None:
 public_router = APIRouter(prefix="/api", tags=["handover"])
 # 그 인수인계의 토큰(전임자·후임자)이 있어야 하는 경로
 router = APIRouter(prefix="/api", tags=["handover"], dependencies=[Depends(require_handover_token)])
+
+
+def speech_response(clip: SpeechClip) -> Response:
+    """질문 읽어 주는 소리. 길이를 알면 `X-Speech-Duration-Ms`로 알린다."""
+    headers = {"Cache-Control": "private, max-age=86400"}
+    if clip.duration_ms is not None:
+        headers["X-Speech-Duration-Ms"] = str(clip.duration_ms)
+    return Response(content=clip.content, media_type=clip.content_type, headers=headers)
 
 
 # ── 매퍼 ──────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 """AI 사용량 장부를 터미널에서 본다(사용량은 API로 내보내지 않는다).
 
-    uv run python -m app.usage_report            # 설정(SEOLMYEONG_USAGE_LEDGER_PATH)의 장부
+    uv run python -m app.usage_report            # 설정(NEOMGYEOJWO_USAGE_LEDGER_PATH)의 장부
     uv run python -m app.usage_report 경로.jsonl   # 다른 장부 파일
     docker compose exec backend uv run --no-sync python -m app.usage_report   # 도커(이미지에 app만 들어 있다)
 
@@ -55,7 +55,7 @@ def main(argv: list[str]) -> int:
     settings = get_settings()
     path = Path(argv[1]) if len(argv) > 1 else Path(settings.usage_ledger_path or "")
     if not path.name or not path.exists():
-        print(f"장부 파일이 없어요: {path or '(SEOLMYEONG_USAGE_LEDGER_PATH가 비어 있음)'}")
+        print(f"장부 파일이 없어요: {path or '(NEOMGYEOJWO_USAGE_LEDGER_PATH가 비어 있음)'}")
         return 1
     print(report(path, settings.credit_start_usd))
     return 0

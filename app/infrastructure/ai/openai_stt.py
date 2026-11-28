@@ -21,8 +21,7 @@ from typing import Any
 import openai
 
 from app.application.errors import TranscriptionError
-from app.application.ports import AudioClip, TranscriptionRequest, UsageLedger
-from app.domain.glossary import Glossary
+from app.application.ports import AudioClip, UsageLedger
 from app.domain.usage import OPENAI, UsageEntry
 
 logger = logging.getLogger(__name__)
@@ -37,12 +36,8 @@ _HANGUL = re.compile(r"[가-힣]")
 _KEYWORD_FORBIDDEN = re.compile(r"[<>\r\n]")
 
 
-def keywords(glossary: Glossary) -> list[str]:
-    """`keywords`로 보낼 용어(제출물의 낱말·식별자). 꺾쇠·줄바꿈이 든 것은 API가 거절하므로 뺀다."""
-    return clean_keywords(glossary.terms)
-
-
 def clean_keywords(terms: Sequence[str]) -> list[str]:
+    """`keywords`로 보낼 용어. 꺾쇠·줄바꿈이 든 것은 API가 거절하므로 뺀다."""
     return [term for term in terms if len(term) >= 2 and not _KEYWORD_FORBIDDEN.search(term)][
         :MAX_KEYWORDS
     ]
@@ -61,7 +56,7 @@ def plausible(text: str, duration_sec: float | None) -> bool:
 
 
 class OpenAISpeechTranscriber:
-    """`SpeechTranscriber` 구현. 시간 제한을 짧게 두고(학생이 꼬리질문을 기다린다) 재시도하지 않는다 —
+    """`AnswerTranscriber` 구현. 시간 제한을 짧게 두고(전임자가 꼬리질문을 기다린다) 재시도하지 않는다 —
     실패하면 유스케이스가 브라우저 받아쓰기로 대신한다."""
 
     def __init__(
@@ -112,15 +107,10 @@ class OpenAISpeechTranscriber:
             )
         )
 
-    async def transcribe(self, request: TranscriptionRequest) -> str:
-        return await self.transcribe_audio(
-            request.audio, keywords(request.glossary), request.duration_sec
-        )
-
     async def transcribe_audio(
         self, audio: AudioClip, terms: Sequence[str], duration_sec: float | None
     ) -> str:
-        """녹음 하나를 받아쓴다(용어 힌트는 `keywords`로만). 넘겨줘 답하기도 이 길을 쓴다."""
+        """녹음 하나를 받아쓴다(용어 힌트는 `keywords`로만)."""
         started = time.perf_counter()
         client = self._client.with_options(timeout=self._timeout, max_retries=0)
         try:

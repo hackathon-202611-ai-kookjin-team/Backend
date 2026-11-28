@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import random
@@ -24,18 +23,6 @@ logger = logging.getLogger(__name__)
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 UserContent = str | list[dict[str, Any]]
 """사용자 메시지: 글 하나, 또는 내용 블록 목록(예: 쪽 그림 `{"type": "image", ...}` + 글)."""
-
-
-def image_block(png: bytes) -> dict[str, Any]:
-    """PNG 바이트 → base64 이미지 내용 블록."""
-    return {
-        "type": "image",
-        "source": {
-            "type": "base64",
-            "media_type": "image/png",
-            "data": base64.standard_b64encode(png).decode("ascii"),
-        },
-    }
 
 
 SERVER_FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -72,9 +59,9 @@ def _retry_after(exc: anthropic.APIError) -> float | None:
 class ClaudeJsonClient:
     """모든 Claude 호출이 지나는 한 곳: 동시 호출 수 제한, 재시도, 사용량 기록.
 
-    - 동시 호출: 반 전체가 같이 끝내면 평가 호출이 한꺼번에 쏟아진다. 차선마다 `max_concurrency`개까지만
-      동시에 보내고 나머지는 줄을 세운다. 차선은 둘이다 — 오래 걸리는 일(질문 생성·검증·평가)과
-      학생이 기다리는 빠른 일(`fast=True`: 꼬리질문). 꼬리질문이 60초짜리 생성 뒤에 줄 서지 않게 한다.
+    - 동시 호출: 여러 사람이 한꺼번에 쓰면 호출이 몰린다. 차선마다 `max_concurrency`개까지만
+      동시에 보내고 나머지는 줄을 세운다. 차선은 둘이다 — 오래 걸리는 일(업무 뽑기·질문 생성·정리)과
+      전임자가 기다리는 빠른 일(`fast=True`: 꼬리질문). 꼬리질문이 60초짜리 생성 뒤에 줄 서지 않게 한다.
     - 재시도: 한도·과부하·시간 초과는 조금 기다렸다 다시 보낸다(최대 3번, SDK 자체 재시도는 끈다).
       `fast=True`는 재시도하지 않고, 줄 서는 시간도 `timeout_sec`를 넘지 않는다.
     - 실패·시간 초과도 장부에 남긴다(`ok=False`, `error`).
