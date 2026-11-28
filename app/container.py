@@ -14,7 +14,12 @@ import anthropic
 import httpx
 import openai
 
-from app.application.handover_ports import AnswerTranscriber, DocumentPages, QuestionVoice
+from app.application.handover_ports import (
+    AnswerTranscriber,
+    DocumentPages,
+    HandoverAi,
+    QuestionVoice,
+)
 from app.application.ports import (
     AiToolkit,
     AnswerEvaluator,
@@ -72,11 +77,18 @@ from app.application.use_cases.submit_turn_answer import SubmitTurnAnswer
 from app.application.use_cases.usage import GetUsage
 from app.config import AiMode, Settings
 from app.domain.answer import AnswerRules
+from app.domain.grounding import handover_follow_up_problems, handover_sentence_problems
 from app.domain.session import AnswerHandling, SessionMode
 from app.infrastructure.ai.claude_client import ClaudeJsonClient
 from app.infrastructure.ai.claude_evaluator import ClaudeAnswerEvaluator
 from app.infrastructure.ai.claude_follow_up import ClaudeFollowUpPolicy
 from app.infrastructure.ai.claude_goals import ClaudeGoalDrafter
+from app.infrastructure.ai.claude_handover import (
+    ClaudeHandoverSummarizer,
+    ClaudeInterviewFollowUp,
+    ClaudeQuestionWriter,
+    ClaudeTaskExtractor,
+)
 from app.infrastructure.ai.claude_handwriting import ClaudeHandwritingReader
 from app.infrastructure.ai.claude_questions import ClaudeQuestionGenerator
 from app.infrastructure.ai.claude_rubric import ClaudeRubricDrafter
@@ -89,6 +101,12 @@ from app.infrastructure.ai.fake import (
     FakeTelemetrySimulator,
 )
 from app.infrastructure.ai.goals import RuleBasedGoalDrafter
+from app.infrastructure.ai.handover_fallback import (
+    FallbackHandoverSummarizer,
+    FallbackInterviewFollowUp,
+    FallbackQuestionWriter,
+    FallbackTaskExtractor,
+)
 from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber
 from app.infrastructure.ai.openai_tts import OpenAISpeechSynthesizer
 from app.infrastructure.ai.plain_questions import TemplatePlainQuestionWriter
@@ -162,6 +180,8 @@ class AiStatus:
     transcriber: Live
     style_detector: Literal["llm", "rules"]
     speech: Literal["live", "off"] = "off"  # 질문 읽어 주기(음성 합성)
+    # 넘겨줘 업무 뽑기·질문·꼬리질문·정리(live여도 실패·시간 초과면 그때만 대본 대역)
+    handover: Live = "fake"
 
 
 class ModeToolkitProvider:
@@ -400,6 +420,7 @@ def _live_toolkit(
         evaluator=mode,
         transcriber="live" if stt_live else "fake",
         style_detector="llm" if claude_live and settings.llm_style_check else "rules",
+        handover=mode,  # build_handover도 같은 조건(AI_MODE=live + Anthropic 키)으로 실제 AI를 붙인다
     )
     logger.info("AI 구성: %s, 타이핑 답변 허용(live)=%s", status, typed_allowed)
     return _LiveParts(
@@ -459,16 +480,63 @@ def build_stores(settings: Settings) -> _Stores:
     )
 
 
+def _live_handover_ai(
+    settings: Settings | None, scripted: HandoverAi, ledger: UsageLedger | None
+) -> HandoverAi:
+    """Anthropic 키가 있으면(`_live_toolkit`과 같은 조건) 실제 Claude + 대역 전환 감싸기, 없으면 대본 대역.
+
+    후임자 답은 아직 대본 대역 그대로다."""
+    if settings is None or settings.ai_mode is not AiMode.LIVE or not settings.anthropic_api_key:
+        return scripted
+    claude = ClaudeJsonClient(
+        anthropic.AsyncAnthropic(
+            api_key=settings.anthropic_api_key.get_secret_value(),
+            timeout=settings.anthropic_timeout_sec,
+            max_retries=0,  # 재시도는 ClaudeJsonClient가 한다
+        ),
+        server_fallback=settings.anthropic_server_fallback,
+        ledger=ledger,
+        max_concurrency=settings.anthropic_max_concurrency,
+    )
+    return replace(
+        scripted,
+        tasks=FallbackTaskExtractor(
+            ClaudeTaskExtractor(claude, model=settings.question_model),
+            scripted.tasks,
+            timeout_sec=settings.handover_tasks_timeout_sec,
+        ),
+        questions=FallbackQuestionWriter(
+            ClaudeQuestionWriter(claude, model=settings.question_model),
+            scripted.questions,
+            timeout_sec=settings.handover_questions_timeout_sec,
+        ),
+        follow_up=FallbackInterviewFollowUp(
+            ClaudeInterviewFollowUp(claude, model=settings.follow_up_model),
+            scripted.follow_up,
+            timeout_sec=settings.follow_up_timeout_sec,
+            validate=handover_follow_up_problems,  # 근거 검사(SPEC 6-2): 걸리면 한 번 다시, 또 걸리면 대역
+        ),
+        summarizer=FallbackHandoverSummarizer(
+            ClaudeHandoverSummarizer(claude, model=settings.evaluation_model),
+            scripted.summarizer,
+            timeout_sec=settings.handover_summary_timeout_sec,
+            validate=handover_sentence_problems,  # 근거 검사(SPEC 6-3): 걸리면 한 번 다시, 또 걸리면 대역
+        ),
+    )
+
+
 def build_handover(
     clock: Clock | None = None,
     demo_dir: Path | None = None,
+    settings: Settings | None = None,
+    ledger: UsageLedger | None = None,
     *,
     pages: DocumentPages | None = None,
     transcriber: AnswerTranscriber | None = None,
     voice: QuestionVoice | None = None,
     stt_timeout_sec: float = 8.0,
 ) -> HandoverService:
-    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). 실제 AI·파일 저장소는 다음 작업에서 끼운다.
+    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). `settings`에 Anthropic 키가 있으면 실제 Claude.
 
     `pages`(문서 → 쪽 그림)를 주지 않으면 메모리 쪽 그림 보관소 + 기본 LibreOffice 변환기를 쓴다.
 
@@ -479,7 +547,7 @@ def build_handover(
         pages = PdfDocumentPages(InMemoryPageImageStore(), OfficeConverter())
     return HandoverService(
         repository=InMemoryHandoverRepository(),
-        ai=scripted_handover_ai(demo),
+        ai=_live_handover_ai(settings, scripted_handover_ai(demo), ledger),
         demo=demo,
         clock=clock or SystemClock(),
         ids=RandomIdGenerator(),
@@ -751,6 +819,8 @@ def build_container(settings: Settings) -> Container:
         ),
         handover=build_handover(
             clock,
+            settings=settings,
+            ledger=ledger,
             pages=PdfDocumentPages(
                 page_images,
                 OfficeConverter(

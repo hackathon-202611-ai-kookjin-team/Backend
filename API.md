@@ -178,7 +178,8 @@ PC:  GET  /api/sessions/{id}  ─▶ channels 상태로 연결 끊김 표시
     "evaluator": "fake",
     "transcriber": "fake",
     "style_detector": "rules",
-    "speech": "off"
+    "speech": "off",
+    "handover": "fake"
   },
   "typed_answers_allowed": { "live": true, "demo": true },
   "demo_answers": "scripted",
@@ -186,7 +187,7 @@ PC:  GET  /api/sessions/{id}  ─▶ channels 상태로 연결 끊김 표시
   "warnings": ["교수 토큰 미설정: 교수용 API(리포트·판정·과제 관리)가 누구에게나 열려 있어요. …"]
 }
 ```
-`ai.speech`는 질문 읽어 주기(음성 합성): `live`면 턴마다 `speech_url`이 오고, `off`면 모두 `null`이다(§4 "질문 읽어 주기"). `ai.*`는 실제로 붙은 어댑터(`live`/`fake`). `typed_answers_allowed`로 타이핑 입력칸 노출 여부를 정한다 — **실제 시험(`SEOLMYEONG_AI_MODE=live`)의 live 세션은 기본 `false`**이고 `SEOLMYEONG_TYPED_FALLBACK=true`로 명시할 때만 `true`다(음성 인식 키가 없다고 열리지 않는다). 개발 서버(`AI_MODE=fake`)와 대본으로 도는 체험 세션(`demo` 칸)은 `true`. **세션마다의 참값은 그 세션 응답의 `typed_answers_allowed`다** — 답을 실제로 다루는 demo 세션(`answers: "live"`, 아래)은 `live` 칸의 규칙을 따른다. 음성 인식 키 없이 live로 뜨면 `warnings`에 "음성 인식 미설정…"이 오고, 답은 브라우저 받아쓰기(`device_transcript`)로만 받는다. `ai.transcriber: "live"`면 서버가 녹음을 받아쓴다(OpenAI `gpt-transcribe` — 침묵·소음에서 지어내지 않는 모델. `gpt-4o-transcribe`는 지어내므로 쓰지 않는다).
+`ai.handover`는 넘겨줘(§8)의 업무 뽑기·질문 만들기·꼬리질문·인수인계서 정리: `live`면 실제 Claude를 부르고, 그래도 시간 초과·실패·근거 검사 실패인 작업은 그때만 대본 대역으로 넘어간다(§8-9). `fake`면 늘 대본 대역(키가 없거나 `AI_MODE=fake`). `ai.speech`는 질문 읽어 주기(음성 합성): `live`면 턴마다 `speech_url`이 오고, `off`면 모두 `null`이다(§4 "질문 읽어 주기"). `ai.*`는 실제로 붙은 어댑터(`live`/`fake`). `typed_answers_allowed`로 타이핑 입력칸 노출 여부를 정한다 — **실제 시험(`SEOLMYEONG_AI_MODE=live`)의 live 세션은 기본 `false`**이고 `SEOLMYEONG_TYPED_FALLBACK=true`로 명시할 때만 `true`다(음성 인식 키가 없다고 열리지 않는다). 개발 서버(`AI_MODE=fake`)와 대본으로 도는 체험 세션(`demo` 칸)은 `true`. **세션마다의 참값은 그 세션 응답의 `typed_answers_allowed`다** — 답을 실제로 다루는 demo 세션(`answers: "live"`, 아래)은 `live` 칸의 규칙을 따른다. 음성 인식 키 없이 live로 뜨면 `warnings`에 "음성 인식 미설정…"이 오고, 답은 브라우저 받아쓰기(`device_transcript`)로만 받는다. `ai.transcriber: "live"`면 서버가 녹음을 받아쓴다(OpenAI `gpt-transcribe` — 침묵·소음에서 지어내지 않는 모델. `gpt-4o-transcribe`는 지어내므로 쓰지 않는다).
 
 `demo_answers`: 시연(demo) 과제에 사람이 새로 응시했을 때 그 답을 어떻게 다루나. `live`면 실제로 받아쓰고·그 말로 이어 묻고·평가한다(질문만 대본에서 온다 — §4 "질문의 출처와 답 처리 방식"). `scripted`면 서버에 실제 AI가 없어(`AI_MODE=fake`이거나 키가 없음) 대본으로 돈다. `ai.follow_up` 또는 `ai.transcriber`가 `live`면 `live`다.
 
@@ -1844,3 +1845,7 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 | 꼬리질문 | 6초 | `SEOLMYEONG_FOLLOW_UP_TIMEOUT_SEC`(설명해봐에서 쓰던 값을 그대로 쓴다) |
 | 인수인계서 정리 | 15초 | `SEOLMYEONG_HANDOVER_SUMMARY_TIMEOUT_SEC` |
 | 후임자 답 | 15초 | `SEOLMYEONG_HANDOVER_ANSWER_TIMEOUT_SEC` |
+
+- 실제 AI가 붙었는지는 `GET /api/health`의 `ai.handover`(`live`/`fake`, §3). 모델은 업무 뽑기·질문 만들기 = `SEOLMYEONG_QUESTION_MODEL`, 꼬리질문 = `SEOLMYEONG_FOLLOW_UP_MODEL`, 정리 = `SEOLMYEONG_EVALUATION_MODEL`. 후임자 답은 아직 대본 대역만 쓴다.
+- 꼬리질문·정리는 근거 검사에 걸리면 문제를 알려 주고 한 번 다시 만든다. 또 걸리거나 제한 시간의 절반이 지나면 대본 대역(정리는 대본 문장 또는 답 원문 `raw: true`).
+- 질문 만들기에서 실제 AI가 일부 업무·유형을 못 만들면 그 자리만 대본 대역의 질문으로 채운다. 실제 AI 질문의 `anchor.excerpt`는 서버가 그 쪽 글자에 실제로 있는지 확인하고, 없으면 `anchor: null`(질문은 남긴다).
