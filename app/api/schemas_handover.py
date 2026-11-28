@@ -25,6 +25,15 @@ class PlanIn(BaseModel):
     questions_per_day: int = Field(ge=1, le=10)
 
 
+class TaskIn(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=50)
+
+
+class SetTasksIn(BaseModel):
+    tasks: list[TaskIn]
+
+
 class ReaskIn(BaseModel):
     note: str = Field(default="", max_length=500)
 

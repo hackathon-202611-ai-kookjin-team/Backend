@@ -394,6 +394,16 @@ async def get_document_page(
     )
 
 
+@router.put("/handovers/{handover_id}/tasks", response_model=s.HandoverOut)
+async def put_tasks(
+    handover_id: str, body: s.SetTasksIn, request: Request, container: ContainerDep
+) -> s.HandoverOut:
+    service = container.handover
+    entries = [(t.id, t.name) for t in body.tasks]
+    handover = service.set_tasks(handover_id, _token(request), entries)
+    return handover_out(service, handover)
+
+
 @router.put("/handovers/{handover_id}/plan", response_model=s.HandoverOut)
 async def put_plan(
     handover_id: str, body: s.PlanIn, request: Request, container: ContainerDep
