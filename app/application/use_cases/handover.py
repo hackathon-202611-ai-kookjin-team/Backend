@@ -226,7 +226,10 @@ class HandoverService:
             self._add_document(handover, doc.name, doc.kind, doc.content, doc.content_type)
         source = TaskSource.MANUAL
         if not names:
-            uploaded = [UploadedDocument(d.name, d.kind, d.content) for d in command.documents]
+            uploaded = [
+                UploadedDocument(d.name, d.kind, d.content, tuple(stored.page_texts))
+                for d, stored in zip(command.documents, handover.documents, strict=True)
+            ]
             names = _clean_names(await self._ai.tasks.extract(uploaded))
             source = TaskSource.DOCUMENT
         handover.tasks = [

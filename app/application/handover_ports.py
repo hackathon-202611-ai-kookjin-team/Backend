@@ -59,6 +59,8 @@ class UploadedDocument:
     name: str
     kind: DocumentKind
     content: bytes
+    # 쪽마다 글자(쪽 그림 변환이 채운 `HandoverDocument.page_texts`). 업무 뽑기가 읽는다
+    page_texts: tuple[str, ...] = ()
 
 
 class TaskExtractor(Protocol):
