@@ -325,6 +325,17 @@ class HandoverService:
             raise PageNotFoundError(f"문서 {document_id} {page}쪽 그림이 보관소에 없습니다")
         return png
 
+    def set_tasks(
+        self,
+        handover_id: str,
+        token: str | None,
+        entries: list[tuple[str | None, str]],
+    ) -> Handover:
+        handover = self.owner(handover_id, token)
+        handover.set_tasks(entries)
+        self._repo.save(handover)
+        return handover
+
     def change_plan(self, handover_id: str, token: str | None, per_day: int) -> Handover:
         handover = self.owner(handover_id, token)
         handover.change_plan(per_day, self.today(handover))

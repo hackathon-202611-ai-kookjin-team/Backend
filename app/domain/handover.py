@@ -564,6 +564,45 @@ class Handover:
         )
 
     # ── 계획·시작 ──
+    def set_tasks(self, entries: list[tuple[str | None, str]]) -> None:
+        """업무 목록을 교체한다(setup 단계에서만). entries = [(id | None, name), ...]."""
+        if self.started_on is not None:
+            raise AlreadyStartedError("인터뷰를 시작한 뒤에는 업무를 고칠 수 없어요.")
+        if not entries:
+            raise NoTasksError("업무가 없어요.")
+        existing = {t.id: t for t in self.tasks}
+        result: list[HandoverTask] = []
+        for order, (task_id, name) in enumerate(entries, start=1):
+            name = name.strip()
+            if not 1 <= len(name) <= 50:
+                raise InvalidHandoverError("업무 이름은 1~50자로 써 주세요.")
+            if task_id is not None and task_id not in existing:
+                raise InvalidHandoverError(f"없는 업무 id예요: {task_id}")
+            if task_id is not None:
+                t = existing[task_id]
+                t.name = name
+                t.order = order
+                result.append(t)
+            else:
+                result.append(
+                    HandoverTask(
+                        id=self.new_id("t"),
+                        name=name,
+                        order=order,
+                        source=TaskSource.MANUAL,
+                    )
+                )
+        # 중복 이름 제거(뒤에 오는 것 제거)
+        seen: set[str] = set()
+        deduped: list[HandoverTask] = []
+        for t in result:
+            if t.name not in seen:
+                seen.add(t.name)
+                deduped.append(t)
+        for order, t in enumerate(deduped, start=1):
+            t.order = order
+        self.tasks = deduped
+
     def change_plan(self, per_day: int, today: date) -> None:
         """하루 질문 수를 바꾼다. 내일 몫부터 다시 나눈다(오늘 몫은 그대로)."""
         if not MIN_PER_DAY <= per_day <= MAX_PER_DAY:

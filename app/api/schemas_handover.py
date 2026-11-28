@@ -25,6 +25,15 @@ class PlanIn(BaseModel):
     questions_per_day: int = Field(ge=1, le=10)
 
 
+class TaskIn(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=50)
+
+
+class SetTasksIn(BaseModel):
+    tasks: list[TaskIn] = Field(min_length=1)
+
+
 class SentenceEditIn(BaseModel):
     text: str = Field(description="빈 글이면 그 문장을 지운다(204)")
 

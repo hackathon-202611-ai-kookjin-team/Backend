@@ -110,6 +110,7 @@ PUBLIC: set[Route] = {
 HANDOVER: set[Route] = {
     ("GET", "/api/handovers/{handover_id}"),
     ("GET", "/api/handovers/{handover_id}/documents/{document_id}/pages/{page}.png"),
+    ("PUT", "/api/handovers/{handover_id}/tasks"),
     ("PUT", "/api/handovers/{handover_id}/plan"),
     ("POST", "/api/handovers/{handover_id}/start"),
     ("GET", "/api/handovers/{handover_id}/today"),
