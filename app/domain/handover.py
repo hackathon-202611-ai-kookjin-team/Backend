@@ -574,10 +574,8 @@ class Handover:
             if self.phase(today) is not Phase.REVIEW:
                 next_day = today + timedelta(days=1)
                 q.scheduled_date = next_day
-                same_orders = [
-                    x.order for x in self.questions if x.scheduled_date == next_day and x.id != q.id
-                ]
-                q.order = (min(same_orders) - 1) if same_orders else 0
+                others = [x.order for x in self.questions if x.id != q.id]
+                q.order = (min(others) - 1) if others else 0
         elif reason == "not_applicable":
             q.status = QuestionStatus.NOT_APPLICABLE
         else:

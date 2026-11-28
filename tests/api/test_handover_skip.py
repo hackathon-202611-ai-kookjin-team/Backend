@@ -98,13 +98,11 @@ def test_later_question_becomes_first_next_day(client: TestClient) -> None:
 
     # 다음 날로 이동(day_offset 사용)
     next_day_res = client.post(f"/api/handovers/{hid}/demo/next-day", headers=auth(token))
-    if next_day_res.status_code not in (200, 201, 204):
-        return  # demo/next-day 없는 환경이면 건너뜀
+    assert next_day_res.status_code == 200, next_day_res.text
 
     today2 = client.get(f"/api/handovers/{hid}/today", headers=auth(token)).json()
-    if today2["questions"]:
-        first_q = today2["questions"][0]
-        assert first_q["id"] == q["id"] or first_q["scheduled_date"] == next_day_date
+    assert today2["questions"], "다음 날 질문이 있어야 한다"
+    assert today2["questions"][0]["id"] == q["id"]
 
 
 def test_not_applicable_increases_progress(client: TestClient) -> None:
@@ -140,11 +138,7 @@ def test_not_applicable_adds_none_sentence(client: TestClient) -> None:
     task = next((t for t in document["tasks"] if t["task_id"] == q["task_id"]), None)
     assert task is not None
 
-    all_sentences = [
-        s
-        for section in task["sections"].values()
-        for s in section
-    ]
+    all_sentences = [s for section in task["sections"].values() for s in section]
     none_sentences = [s for s in all_sentences if s["text"] == NONE_SENTENCE]
     assert len(none_sentences) >= 1
     assert none_sentences[0]["raw"] is False
