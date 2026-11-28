@@ -45,6 +45,6 @@
 - **브랜치**: `feat/<영역>-<내용>`, `fix/...`. main에 직접 푸시하지 않고 PR로 합친다. 검사가 통과하면 **기다리지 말고 본인이 바로 합친다**(작게 자주). 합치기 전에 `git pull --rebase origin main`. 이미 올라간 커밋은 덮어쓰지 않고(강제 푸시 금지) 새 커밋으로 고친다.
 - **API 바꾸기는 한 사람이 끝까지**: API·데이터 모양을 바꾸는 사람이 Backend `API.md` → 백엔드 코드 → 프론트 `src/domain/types.ts`까지 **한 번에** 고친다(두 저장소 PR을 서로 링크). 백엔드 응답 필드 이름이 기준. 바꿨으면 팀 채팅에 한 줄 알린다.
 - **누구나 어느 저장소든 고친다**: 해커톤 동안 역할은 "주로 맡는 일"이지 경계가 아니다. 프론트·백엔드·문서 어디든 필요한 것은 이슈로 미루지 말고 직접 고친다. 공통 파일(`API.md`·`app/api/schemas*.py`·라우터 등록·`src/domain/types.ts`·`global.css`)도 바꾸는 사람이 고친다. 같은 파일을 여러 명이 고칠 수 있으니 자주 pull하고 작게 합친다. 직접 못 할 때만 그 저장소에 이슈를 남긴다(양식: `.github`의 "다른 영역에 요청"). AI 도구로 작업할 때도 시작 전에 열린 이슈를 먼저 읽는다.
-- **검사**: `uv run pytest -q && uv run ruff check && uv run ruff format --check && uv run mypy app`. 테스트는 네트워크를 쓰지 않는다(스텁 클라이언트). 모두 통과해야 PR.
+- **검사**: 작업 중·PR 전에 `uv run pytest -q -k handover && uv run ruff check && uv run ruff format --check && uv run mypy app`(넘겨줘 테스트만, 5초 안팎). 전체 `uv run pytest -q`(약 12분, 설명해봐 테스트 포함)는 설명해봐와 함께 쓰는 공통 파일(`app/main.py`·`app/container.py`·`app/api/errors.py`·`app/application/ports.py`·`app/domain/grounding.py`·`app/config.py` 등)을 고쳤을 때와 05:00 코드 멈춤 전에 한 번만 돌린다. 넘겨줘 테스트 파일 이름에는 `handover`를 넣는다(`test_handover*.py`, 그래야 `-k handover`에 잡힌다). 테스트는 네트워크를 쓰지 않는다(스텁 클라이언트). 통과해야 PR.
 - 기획서(`design/넘겨줘_기획서.md`)와 역할 분담(`역할_분담.md`)은 [docs](https://github.com/choiheesonghwang/docs)에 있다.
 - **비밀**: `.env`, API 키, `.usage/`, `.data/`는 커밋하지 않는다.
