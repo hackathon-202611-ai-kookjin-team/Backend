@@ -277,6 +277,19 @@ async def test_follow_up_no_retry_after_half_the_time() -> None:
     assert len(stub.calls) == 1
 
 
+async def test_follow_up_with_two_questions_retries() -> None:
+    double = {
+        "need_follow_up": True,
+        "quoted_phrase": "보통은",
+        "prompt": "'보통은'이라고 하셨는데, 판단 기준은 무엇이었나요? 기억나는 사례가 있나요?",
+    }
+    stub = StubClaude(double, GOOD_FOLLOW_UP)
+    wrapper, fallback = _follow_up(stub)
+    draft = await wrapper.follow_up(_request())
+    assert draft is not None and draft.prompt == GOOD_FOLLOW_UP["prompt"]
+    assert "물음표 하나" in stub.calls[1]["user"] and fallback.calls == 0
+
+
 # ── 정리 ──────────────────────────────────────────────────────────────────
 
 
@@ -341,6 +354,43 @@ async def test_summary_timeout_error_or_empty_falls_back() -> None:
         wrapper, fallback = _summarizer(stub, timeout=0.05)
         drafts = await wrapper.summarize(_request())
         assert fallback.calls == 1 and drafts[0].raw
+
+
+def _request_with(answer: str) -> InterviewRequest:
+    base = _request()
+    turn = InterviewTurn(prompt=base.question_prompt, quote=None, transcript=answer)
+    return InterviewRequest(
+        task_name=base.task_name,
+        kind=base.kind,
+        question_prompt=base.question_prompt,
+        turns=(turn,),
+    )
+
+
+async def test_summary_empty_for_a_closing_answer_is_trusted() -> None:
+    for answer in ("네 그게 다예요.", "그건 그때그때 달라요.", "딱히 정해진 건 없어요"):
+        stub = StubClaude({"sentences": []})
+        wrapper, fallback = _summarizer(stub)
+        assert await wrapper.summarize(_request_with(answer)) == []
+        assert fallback.calls == 0 and len(stub.calls) == 1
+
+
+async def test_summary_empty_for_a_substantive_answer_falls_back() -> None:
+    long_answer = (
+        "민원인이 서류를 늦게 내면 접수는 일단 받아 두고 보완 요청을 먼저 보낸 다음에 "
+        "처리 기한을 다시 잡아서 알려 드려요."
+    )
+    for answer in ("작년엔 12건 정도였어요.", "주로 도로관리팀이 해요.", long_answer):
+        wrapper, fallback = _summarizer(StubClaude({"sentences": []}))
+        drafts = await wrapper.summarize(_request_with(answer))
+        assert fallback.calls == 1 and drafts[0].raw and drafts[0].text == answer
+
+
+async def test_summary_failure_for_a_closing_answer_still_falls_back() -> None:
+    for stub in (StubClaude(GOOD_SUMMARY, delay=0.5), StubClaude(RuntimeError("offline"))):
+        wrapper, fallback = _summarizer(stub, timeout=0.05)
+        await wrapper.summarize(_request_with("그 정도예요."))
+        assert fallback.calls == 1
 
 
 # ── 후임자 답 ─────────────────────────────────────────────────────────────

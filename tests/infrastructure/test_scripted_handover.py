@@ -141,6 +141,16 @@ async def test_summary_falls_back_to_the_raw_answer(demo: HandoverDemoLoader) ->
     assert (draft.basis[0].turn, draft.basis[0].quote) == (0, answer)
 
 
+@pytest.mark.parametrize(
+    "answer", ["네 그게 다예요.", "그 정도예요", "딱히 정해진 건 없어요", "없어요"]
+)
+async def test_summary_writes_nothing_for_closing_or_none_answers(
+    demo: HandoverDemoLoader, answer: str
+) -> None:
+    drafts = await ScriptedHandoverSummarizer(demo).summarize(request(answer, prompt=LIVE_PROMPT))
+    assert drafts == []
+
+
 def sentences() -> list[DocumentSentence]:
     return [
         DocumentSentence(id="s7", task_name=TASK_1, section=Section.EXCEPTIONS, text=LIVE_SENTENCE),

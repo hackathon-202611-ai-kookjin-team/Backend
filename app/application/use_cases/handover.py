@@ -97,6 +97,7 @@ from app.domain.handover import (
     VoiceEditSentenceDraft,
     check_departure,
     handover_to_blocks,
+    is_closing_answer,
     is_none_answer,
     section_for,
 )
@@ -483,11 +484,16 @@ class HandoverService:
             handover.answers.append(answer)
 
             request = _interview_request(handover, question)
+            turn_index = question.turn_index(turn.id)
             none_answer = is_none_answer(text)
+            # 내용 없이 맺는 답("그 정도예요", "그때그때 달라요"): 문장은 남기지 않는다. 본 질문이면
+            # 사례를 물을 꼬리질문은 내고, 꼬리질문의 답이면 그 질문을 끝낸다(원칙 7).
+            closing_answer = not none_answer and is_closing_answer(text)
+            ends_question = none_answer or (closing_answer and turn_index > 0)
             draft, summary_result = await self._follow_up_and_summary(
                 request,
-                ask_follow_up=question.can_follow_up() and not none_answer,
-                summarize=not none_answer,
+                ask_follow_up=question.can_follow_up() and not ends_question,
+                summarize=not (none_answer or closing_answer),
             )
             follow: Turn | None = None
             if (
@@ -502,9 +508,9 @@ class HandoverService:
             if follow is None:
                 question.status = QuestionStatus.ANSWERED
 
-            turn_index = question.turn_index(turn.id)
             if none_answer:
-                # "없어요"류: 본 질문이면 그 칸에 "없음(전임자 답)"을 근거와 함께 남긴다(SPEC 7)
+                # "없어요"류: 본 질문이면 그 칸에 "없음(전임자 답)"을 근거와 함께 남긴다(SPEC 7).
+                # 꼬리질문의 답이면 본 질문의 답이 이미 그 칸을 채웠으니 아무것도 남기지 않는다.
                 drafts = (
                     [
                         SentenceDraft(
