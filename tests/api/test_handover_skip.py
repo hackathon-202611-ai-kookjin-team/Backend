@@ -94,7 +94,6 @@ def test_later_question_becomes_first_next_day(client: TestClient) -> None:
 
     res = skip(client, hid, token, q["id"], "later")
     assert res.status_code == 200, res.text
-    next_day_date = res.json()["scheduled_date"]
 
     # 다음 날로 이동(day_offset 사용)
     next_day_res = client.post(f"/api/handovers/{hid}/demo/next-day", headers=auth(token))
