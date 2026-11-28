@@ -1507,8 +1507,8 @@ Accept-Ranges: bytes
 ```
 
 - `documents[].kind`: `duty_table`(업무분장표, 필수) · `manual`(매뉴얼·지침, 필수) · `previous_handover` · `memo_list`(공문 목록) · `complaint_log`(민원 대장) · `law` · `other`. 문서 없이 시작하면 `documents: []`.
-- `documents[].status`: `converting | ready | failed`. 변환은 §1~§7과 같은 쪽 그림 변환(HWP·DOCX·PDF·사진, 25MB).
-- `tasks_status`: `extracting`(AI가 업무 목록을 뽑는 중) · `ready` · `failed`. 화면은 `extracting`인 동안 몇 초마다 다시 조회한다.
+- `documents[].status`: `ready | failed`. 변환은 §1~§7과 같은 쪽 그림 변환(HWP·DOCX·PDF·사진, 25MB)이고, 만들기 요청 안에서 끝난다(§8-9).
+- `tasks_status`: `ready` · `failed`(AI와 대본 대역 모두 업무를 뽑지 못함 → 빈 목록, 화면은 직접 입력을 권한다). 폴링하지 않는다(§8-9).
 - `tasks[].source`: `document`(문서에서 뽑음) · `manual`(전임자가 직접 넣음). `progress`는 0~100, 그 업무에 배정된 질문 중 답했거나 "해당 없음"인 비율.
 - `progress`는 전체 질문 기준 같은 비율.
 
@@ -1526,7 +1526,7 @@ Accept-Ranges: bytes
 | `task_names` | | 문서 없이 시작할 때 업무 이름 목록(JSON 문자열 배열) |
 
 - 응답에만 `owner_token`·`successor_token`·`successor_url`이 실린다.
-- 문서가 있으면 응답 직후 `tasks_status: "extracting"`. 문서 없이 시작하면 바로 `ready`이고 `source: "manual"`.
+- 문서가 있으면 **변환과 업무 뽑기가 끝날 때까지 기다렸다가** 답한다(업무 뽑기 최대 25초, 넘으면 대본 대역, §8-9). 화면은 그동안 "문서를 읽고 있어요"를 보여 준다. 문서 없이 시작하면 `source: "manual"`.
 
 #### `GET /api/handovers/{id}` → `Handover` (전임자)
 
@@ -1550,7 +1550,7 @@ Accept-Ranges: bytes
 #### `POST /api/handovers/{id}/start` → `Handover` — 인터뷰 시작
 
 - 업무마다 다섯 유형(§8-4 `kind`)으로 질문을 만들고 날짜별로 배분한다. 중요도가 높은 업무부터, 유형은 골고루.
-- `phase`가 `interview`로 바뀐다. 업무가 없으면 422 `NO_TASKS`, 문서 변환이나 업무 뽑기가 끝나지 않았으면 409 `NOT_READY`.
+- **질문을 다 만들 때까지 기다렸다가** 답한다(최대 35초, 넘으면 대본 대역, §8-9). `phase`가 `interview`로 바뀐다. 업무가 없으면 422 `NO_TASKS`.
 
 ### 8-4. 오늘의 질문
 
@@ -1791,7 +1791,6 @@ Accept-Ranges: bytes
 | 404 | HANDOVER_NOT_FOUND | 인수인계가 없음 |
 | 404 | SENTENCE_NOT_FOUND | 문장이 없음 |
 | 409 | ALREADY_STARTED | 시작한 뒤 업무 목록을 고치려 함 |
-| 409 | NOT_READY | 문서 변환·업무 뽑기가 끝나기 전에 시작 |
 | 409 | NOT_APPROVED_YET | 승인 전에 후임자 경로 |
 | 409 | GAPS_REMAIN | 빈 칸이 있는데 `accept_gaps` 없이 승인 |
 | 409 | TODAY_NOT_DONE | 오늘 몫을 끝내기 전에 더 하기 |
@@ -1802,8 +1801,16 @@ Accept-Ranges: bytes
 
 그 밖(`VALIDATION_ERROR`, `EMPTY_ANSWER`, `TRANSCRIPTION_FAILED`, `ANSWER_IN_PROGRESS`, `SPEECH_NOT_AVAILABLE`)은 §2와 같다.
 
-### 8-9. 정할 것 (검토 때 결정)
+### 8-9. 결정 (2026-11-28)
 
-- 토큰을 헤더 하나(`X-Handover-Token`)로 받을지, 전임자·후임자 헤더를 나눌지.
-- 업무 목록 뽑기·질문 만들기를 비동기(`tasks_status` 폴링)로 둘지, 시연 규모에서는 동기로 충분한지.
-- 라이브 AI가 몇 초 안에 답하지 않으면 대본 대역으로 넘어갈지(설정값 이름과 기본값).
+- **토큰**: 헤더 하나 `X-Handover-Token`. 서버가 토큰을 보고 전임자인지 후임자인지 가린다(§8-1).
+- **오래 걸리는 AI 작업은 동기로 기다린다.** 문서 변환·업무 뽑기(`POST /api/handovers`)와 질문 만들기(`POST …/start`)는 요청 하나가 끝날 때까지 기다렸다가 결과를 준다. 상태 폴링은 없다. 화면은 그동안 기다림 표시만 한다.
+- **대본 대역으로 넘어가는 시간**: 아래 시간 안에 실제 AI가 답하지 않거나 실패하면 그 작업만 대본 대역으로 넘어간다. 값은 설정(`.env`)으로 바꿀 수 있고, 리허설하며 다듬는다.
+
+| AI 작업 | 기본값 | 설정 이름 |
+|---|---|---|
+| 업무 뽑기 | 25초 | `SEOLMYEONG_HANDOVER_TASKS_TIMEOUT_SEC` |
+| 질문 만들기 | 35초 | `SEOLMYEONG_HANDOVER_QUESTIONS_TIMEOUT_SEC` |
+| 꼬리질문 | 6초 | `SEOLMYEONG_FOLLOW_UP_TIMEOUT_SEC`(설명해봐에서 쓰던 값을 그대로 쓴다) |
+| 인수인계서 정리 | 15초 | `SEOLMYEONG_HANDOVER_SUMMARY_TIMEOUT_SEC` |
+| 후임자 답 | 15초 | `SEOLMYEONG_HANDOVER_ANSWER_TIMEOUT_SEC` |
