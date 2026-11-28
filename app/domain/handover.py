@@ -572,8 +572,8 @@ class Handover:
             raise NoTasksError("업무가 없어요.")
         existing = {t.id: t for t in self.tasks}
         result: list[HandoverTask] = []
-        for order, (task_id, name) in enumerate(entries, start=1):
-            name = name.strip()
+        for order, (task_id, raw_name) in enumerate(entries, start=1):
+            name = raw_name.strip()
             if not 1 <= len(name) <= 50:
                 raise InvalidHandoverError("업무 이름은 1~50자로 써 주세요.")
             if task_id is not None and task_id not in existing:

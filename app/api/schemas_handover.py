@@ -31,7 +31,7 @@ class TaskIn(BaseModel):
 
 
 class SetTasksIn(BaseModel):
-    tasks: list[TaskIn] = Field(min_length=1)
+    tasks: list[TaskIn]
 
 
 class SentenceEditIn(BaseModel):
