@@ -192,26 +192,37 @@ def sentence_out(sentence: HandoverSentence, today: date) -> s.SentenceOut:
 def document_out(service: HandoverService, handover: Handover) -> s.HandoverDocumentViewOut:
     today = service.today(handover)
     tasks = []
+    all_sentences = handover.sentences
+    gaps_total = 0
     for task in handover.ordered_tasks():
         mine = handover.task_sentences(task.id)
         cells = {
             section.value: [sentence_out(x, today) for x in mine if x.section is section]
             for section in SECTIONS
         }
+        task_gaps = handover.gaps(task.id)
+        gaps_total += len(task_gaps)
         tasks.append(
             s.DocumentTaskOut(
                 task_id=task.id,
                 name=task.name,
                 progress=handover.progress(task.id),
                 sections=s.SectionsOut(**cells),
-                gaps=[g.value for g in handover.gaps(task.id)],
+                gaps=[g.value for g in task_gaps],
             )
         )
+    approval_notes = s.ApprovalNotesOut(
+        gaps=gaps_total,
+        raw_sentences=sum(1 for s_ in all_sentences if s_.raw),
+        pii_check_sentences=sum(1 for s_ in all_sentences if s_.pii_check),
+        audio_pii_notice=any(a.has_audio for a in handover.answers),
+    )
     return s.HandoverDocumentViewOut(
         handover_id=handover.id,
         today=today,
         progress=handover.progress(),
         approved_at=handover.approved_at,
+        approval_notes=approval_notes,
         tasks=tasks,
     )
 
