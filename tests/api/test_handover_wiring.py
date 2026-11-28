@@ -16,6 +16,7 @@ from app.infrastructure.ai.handover_fallback import (
     FallbackHandoverSummarizer,
     FallbackInterviewFollowUp,
     FallbackQuestionWriter,
+    FallbackSuccessorAnswerer,
     FallbackTaskExtractor,
 )
 from app.infrastructure.ai.scripted_handover import (
@@ -64,7 +65,8 @@ def test_with_key_handover_is_live_with_scripted_fallback(tmp_path: Path) -> Non
     assert isinstance(ai.questions, FallbackQuestionWriter)
     assert isinstance(ai.follow_up, FallbackInterviewFollowUp)
     assert isinstance(ai.summarizer, FallbackHandoverSummarizer)
-    assert isinstance(ai.successor, ScriptedSuccessorAnswerer)  # 후임자 답은 아직 대역
+    assert isinstance(ai.successor, FallbackSuccessorAnswerer)
+    assert isinstance(ai.successor._fallback, ScriptedSuccessorAnswerer)
     assert isinstance(ai.summarizer._fallback, ScriptedHandoverSummarizer)
     assert ai.summarizer._timeout == 9
     assert ai.follow_up._validate is handover_follow_up_problems  # 근거 검사가 연결됨
