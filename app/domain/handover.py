@@ -353,6 +353,8 @@ class HandoverAnswer:
     client_attempt_id: str | None = None
     answered_at: datetime | None = None
     changes: DocumentChanges | None = None
+    masked: bool = False
+    pii_check: bool = False
 
 
 @dataclass(slots=True)

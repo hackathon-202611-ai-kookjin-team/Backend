@@ -90,6 +90,7 @@ from app.domain.handover import (
     is_none_answer,
     section_for,
 )
+from app.domain.privacy import mask_text
 
 KST = timezone(timedelta(hours=9))  # 기관 현지 날짜. 한국은 일광 절약 시간이 없다
 _SEED_LOCK = "\0demo-seed"  # 인수인계 id와 겹치지 않는 잠금 이름
@@ -375,6 +376,8 @@ class HandoverService:
             if turn.answered or turn is not question.turns[-1] or not question.is_open:
                 raise TurnNotAnswerableError("이미 답한 차례예요. 화면을 새로고침해 주세요.")
             text = await self._answer_text(handover, question, command)
+            mask = mask_text(text)
+            text = mask.text  # 이후 저장·AI 호출·근거 검사는 모두 가린 글로(SPEC 6-4)
             today = self.today(handover)
             answer = HandoverAnswer(
                 id=handover.new_id("a"),
@@ -383,6 +386,8 @@ class HandoverService:
                 transcript=text,
                 client_attempt_id=command.client_attempt_id,
                 answered_at=self._clock.now(),
+                masked=mask.masked,
+                pii_check=mask.pii_check,
             )
             if command.audio is not None:
                 answer.has_audio = True
@@ -941,13 +946,16 @@ def _apply_sentences(
             raw = SentenceDraft(section_for(question.kind), transcript, (), raw=True)
             kept.append((raw, [raw_basis]))
     for draft, basis in kept:
+        smask = mask_text(draft.text.strip())
         sentence = HandoverSentence(
             id=handover.new_id("s"),
             task_id=question.task_id,
             section=draft.section,
-            text=draft.text.strip(),
+            text=smask.text,
             basis=basis,
             raw=draft.raw,
+            masked=smask.masked,
+            pii_check=smask.pii_check,
             changed_after_approval=handover.approved,
             added_on=today,
         )

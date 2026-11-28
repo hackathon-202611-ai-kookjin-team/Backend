@@ -255,6 +255,8 @@ def answer_out(result: AnswerResult) -> s.AnswerOut:
         turn_id=answer.turn_id,
         answer_id=answer.id,
         transcript=answer.transcript,
+        masked=answer.masked,
+        pii_check=answer.pii_check,
         next_turn=turn_out(handover, question, result.next_turn) if result.next_turn else None,
         question_done=question.is_done,
         document_changes=s.DocumentChangesOut(
