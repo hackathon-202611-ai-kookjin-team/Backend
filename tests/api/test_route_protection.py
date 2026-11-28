@@ -109,6 +109,7 @@ PUBLIC: set[Route] = {
 # 넘겨줘(API.md §8-1): 그 인수인계의 `X-Handover-Token`(또는 `?token=`). 설정과 상관없이 늘 확인한다.
 HANDOVER: set[Route] = {
     ("GET", "/api/handovers/{handover_id}"),
+    ("GET", "/api/handovers/{handover_id}/documents/{document_id}/pages/{page}.png"),
     ("PUT", "/api/handovers/{handover_id}/plan"),
     ("POST", "/api/handovers/{handover_id}/start"),
     ("GET", "/api/handovers/{handover_id}/today"),

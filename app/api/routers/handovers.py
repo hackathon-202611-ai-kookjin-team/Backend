@@ -350,6 +350,29 @@ async def get_handover(
     return handover_out(service, service.owner(handover_id, _token(request)))
 
 
+@router.get(
+    "/handovers/{handover_id}/documents/{document_id}/pages/{page}.png",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}, "description": "문서 쪽 그림"}},
+)
+async def get_document_page(
+    *,
+    handover_id: str,
+    document_id: str,
+    page: int,
+    request: Request,
+    container: ContainerDep,
+    w: Annotated[int | None, Query(ge=360, le=2000, description="너비(px)")] = None,
+) -> Response:
+    """문서 쪽 그림(PNG). 전임자, 또는 승인 뒤 후임자. `<img>`는 `?token=`, 목록 썸네일은 `?w=360`."""
+    png = container.handover.page_image(handover_id, _token(request), document_id, page, w)
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400, immutable"},
+    )
+
+
 @router.put("/handovers/{handover_id}/plan", response_model=s.HandoverOut)
 async def put_plan(
     handover_id: str, body: s.PlanIn, request: Request, container: ContainerDep
