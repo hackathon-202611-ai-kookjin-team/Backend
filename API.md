@@ -1432,13 +1432,15 @@ Accept-Ranges: bytes
 
 ## 8. 넘겨줘 — 인수인계 (초안, 아직 구현 전)
 
-> **상태: 초안.** 팀 규칙 "계약 먼저"에 따라 구현보다 먼저 적는다. 공통 파일 담당(최국진)이 합치기 전에 백엔드·프론트엔드가 함께 검토한다. 무엇을 만드는지는 docs의 `design/넘겨줘_기획서.md`, 범위는 기획서 4장의 "오늘" 항목만이다.
+> **상태: 초안.** 팀 규칙 "계약 먼저"에 따라 구현보다 먼저 적는다. 공통 파일 담당(최국진)이 합치기 전에 백엔드·프론트엔드가 함께 검토한다. 무엇을 만드는지는 docs의 `design/넘겨줘_기획서.md`, 범위와 동작 규칙은 docs의 `design/SPEC.md`가 기준이다(기획서 "오늘" 전부 + 말로 고치기·내보내기·더 하기).
 > 위 §1~§7(설명해봐)의 경로는 그대로 두고, 넘겨줘는 `/api/handovers` 아래에 새로 만든다. 파일 변환·음성·근거 검사·시연 대역은 같은 어댑터를 쓴다.
 
 ### 8-0. 원칙
 
-- **AI는 질문만 한다.** 인수인계서 문장은 전임자의 답에서만 나온다. 문장마다 `basis`(근거 답)가 1개 이상 있어야 하고, 없으면 서버가 버린다.
+- **AI는 질문만 한다.** 인수인계서 문장은 전임자의 답에서만 나온다. 문장마다 `basis`(근거 답)가 1개 이상 있어야 한다.
 - **사실 확인은 코드가 한다.** 문장·질문에 나오는 숫자·부서명·사람·날짜는 근거 답이나 올린 문서에 있어야 한다(`app/domain/grounding.py`를 확장). 질문 속 숫자·용어는 문서에 있어야 한다.
+- **검사에서 떨어지면**: AI가 정리한 문장은 버리고 한 번 다시 만든다. 그래도 떨어지면 그 답의 **원문을 그대로** 넣고 `raw: true`("정리 안 됨")로 표시한다. 노하우는 버리지 않는다.
+- **개인정보**: 전사본과 AI가 정리한 문장에서 전화번호·주민등록번호·이메일은 서버가 가리고(`masked: true`, 예: `010-****-****`), 사람 이름으로 보이는 말은 가리지 않고 `pii_check: true`만 붙인다. 가린 뒤의 글로 근거 검사를 한다. 녹음은 가리지 못한다. 전임자가 직접 쓴 글은 가리지 않는다.
 - **모르면 넘긴다.** 후임자 질문에 근거 문장이 없으면 답하지 않고 `forwarded`로 전임자에게 넘긴다.
 - **시간 제한 없음.** 넘겨줘 답변에는 `time_limit_sec`가 없고 `ANSWER_TOO_LONG`도 내지 않는다(녹음 크기 제한 `SEOLMYEONG_MAX_AUDIO_BYTES`만 적용).
 - 꼬리질문은 방금 한 말을 인용해 질문당 최대 2개. 답이 "없어요"류면 더 묻지 않는다.
@@ -1466,8 +1468,8 @@ Accept-Ranges: bytes
 |---|---|---|---|
 | `setup` | 인터뷰를 시작하기 전 | 발령일·문서·업무 목록·계획 | 못 엶 |
 | `interview` | 시작 후 ~ `complete_by` 전날 | 오늘의 질문, 인수인계서 고치기 | 못 엶 |
-| `review` | `complete_by`부터, 또는 모든 질문을 마쳤을 때 | 전체 확인·승인 | 못 엶 |
-| `preview` | 승인 후 ~ `departure_date` 전날 | 후임자 질문에 답하기 | 읽기·물어보기 |
+| `review` | `complete_by`부터, 또는 모든 질문을 마쳤을 때 | 전체 확인·승인. **남은 질문도 승인 전까지 계속 답할 수 있다**(남은 것은 빈칸 경고) | 못 엶 |
+| `preview` | 승인 후 ~ `departure_date` 전날 | 고치기, 후임자 질문에 답하기(바로 반영 + `changed_after_approval`) | 읽기·물어보기 |
 | `moved` | `departure_date`부터 | 읽기만 | 읽기·물어보기(넘긴 질문은 쌓이기만 함) |
 
 ### 8-3. 시작 설정
@@ -1605,14 +1607,16 @@ Accept-Ranges: bytes
   "question_id": "q7", "turn_id": "q7-t1",
   "answer_id": "a19",
   "transcript": "보통은 건축과로 보내요. 그런데 도로를 점용한 경우는 건설과로 넘겨요.",
+  "masked": false, "pii_check": false,
   "next_turn": { "id": "q7-t2", "kind": "follow_up", "prompt": "…", "quote": "보통은", "status": "pending", "transcript": null, "speech_url": "…" },
   "question_done": false,
-  "document_changes": { "task_id": "t1", "added": ["s31"], "updated": [], "dropped": 0 },
+  "document_changes": { "task_id": "t1", "added": ["s31"], "updated": [], "dropped": 0, "raw": 0 },
   "progress": 13
 }
 ```
 
-- 답이 기록되면 그 업무 항목만 다시 정리한다(전체를 다시 쓰지 않음). `document_changes.dropped`는 근거 검사에서 버린 문장 수(발표용 측정치).
+- `transcript`는 개인정보를 가린 뒤의 글이다(§8-0). 가린 것이 있으면 `masked: true`, 이름으로 보이는 말이 있으면 `pii_check: true`.
+- 답이 기록되면 그 업무 항목만 다시 정리한다(전체를 다시 쓰지 않음). `document_changes.dropped`는 근거 검사에서 버린 AI 문장 수(다시 만든 것 포함, 발표용 측정치), `raw`는 다시 만들어도 떨어져 원문으로 넣은 문장 수.
 - 정리가 늦으면 `document_changes: null`로 먼저 답하고, 인수인계서 조회에 나중에 반영된다.
 - 오류는 §2와 같다: 침묵 422 `EMPTY_ANSWER`, 인식 실패 503 `TRANSCRIPTION_FAILED`, 처리 중 재전송 409 `ANSWER_IN_PROGRESS`.
 
@@ -1623,6 +1627,14 @@ Accept-Ranges: bytes
 ```
 - `later`: 다음 날 몫 맨 앞으로 옮긴다(`status: "skipped"`, `scheduled_date`가 바뀜).
 - `not_applicable`: "해당 없음"으로 기록하고(`status: "not_applicable"`) 진행률에 넣는다. 인수인계서에는 "○○ 업무에는 예외가 없음 (전임자 답)"처럼 근거가 붙은 문장으로 남는다.
+
+#### `POST /api/handovers/{id}/questions/pull` → `today` 응답 — 더 하기
+
+본문 없음. 다음 날 몫의 맨 앞 질문 하나를 **오늘**로 당겨 온다.
+
+- 오늘 몫(`done == total`)을 다 끝낸 뒤에만 된다. 아니면 409 `TODAY_NOT_DONE`. 당길 질문이 없으면 409 `NOTHING_TO_PULL`.
+- 응답은 `GET /today`와 같은 모양에 당겨 온 질문이 더해지고, `plan`이 함께 온다. 뒷날 몫이 앞으로 당겨져서 `plan.finish_date`가 앞당겨질 수 있다(하루 몫 수는 그대로).
+- `interview`·`review` 단계에서만.
 
 #### 질문 읽어 주기 — `GET /api/handovers/{id}/questions/{qid}/turns/{turn_id}/speech`
 
@@ -1635,6 +1647,7 @@ Accept-Ranges: bytes
 ```json
 {
   "handover_id": "hX3k9Qa2", "today": "2026-12-03", "progress": 13, "approved_at": null,
+  "approval_notes": { "gaps": 4, "raw_sentences": 0, "pii_check_sentences": 0, "audio_pii_notice": true },
   "tasks": [
     {
       "task_id": "t1", "name": "위반건축물 민원 접수·이관", "progress": 40,
@@ -1645,6 +1658,8 @@ Accept-Ranges: bytes
             "basis": [ { "answer_id": "a19", "question_id": "q7", "turn_id": "q7-t1",
                          "quote": "도로를 점용한 경우는 건설과로 넘겨요", "start_ms": 2100, "end_ms": 5400 } ],
             "edited": false, "original_text": null,
+            "raw": false, "masked": false, "pii_check": false,
+            "changed_after_approval": false,
             "added_on": "2026-12-03", "is_new_today": true }
         ],
         "people": [], "schedule": [], "mistakes": []
@@ -1659,6 +1674,9 @@ Accept-Ranges: bytes
 - `basis[]`: 근거 답. `start_ms`·`end_ms`는 그 녹음 안의 위치(타자 답이면 `null`). 문장마다 1개 이상.
 - `gaps`: 아직 문장이 없는 칸. 화면의 "빈 곳 경고"에 쓴다.
 - `is_new_today`: `added_on == today`. 화면의 "변경 표시"에 쓴다.
+- `raw`: 근거 검사를 끝내 통과하지 못해 답 원문을 그대로 넣은 문장("정리 안 됨", §8-0). 직접 고치기·말로 고치기를 하면 `false`가 된다.
+- `masked`·`pii_check`: §8-0의 개인정보 표시.
+- `changed_after_approval`: 승인한 뒤에 새로 생기거나 바뀐 문장("승인 후 바뀜"). 승인 전에는 늘 `false`.
 
 #### `PATCH /api/handovers/{id}/document/sentences/{sid}` → 문장 — 직접 고치기
 
@@ -1666,8 +1684,24 @@ Accept-Ranges: bytes
 { "text": "도로를 점용한 위반건축물 민원은 건설과 도로관리팀으로 이관한다." }
 ```
 - `edited: true`, `original_text`에 AI가 정리한 문장이 남는다. `basis`는 그대로 유지한다.
-- 전임자가 쓴 글이라 근거 검사를 하지 않는다. 화면은 "전임자 수정"으로 표시한다.
+- 전임자가 쓴 글이라 근거 검사와 개인정보 가림을 하지 않는다(`raw`·`masked`·`pii_check`가 `false`가 된다). 화면은 "전임자 수정"으로 표시한다.
 - 빈 글이면 그 문장을 지운다(204).
+
+#### `POST /api/handovers/{id}/document/sentences/{sid}/voice-edit` → 문장 — 말로 고치기
+
+`multipart/form-data`. 고칠 문장을 먼저 고른 뒤 말한다.
+
+| 필드 | 필수 | 설명 |
+|---|---|---|
+| `audio` | ✔ | 고치는 말 녹음(예: "교통과가 아니라 주차관리과야") |
+| `device_transcript` | | 브라우저 받아쓰기(서버 인식이 없거나 실패했을 때만 사용) |
+| `client_attempt_id` | | 같은 id 재전송은 같은 결과 |
+| `duration_sec` | ✔ | 녹음 길이. 상한 없음 |
+
+응답: 고친 문장(`edited: true`, `original_text`에 고치기 전 문장) + `answer_id`.
+- 고친 말은 녹음과 함께 **새 답**으로 저장되고, 그 문장의 `basis`에 더해진다(후임자도 고친 말을 들을 수 있다).
+- AI가 그 문장을 다시 정리하고 근거 검사·개인정보 가림을 거친다. 검사에서 다시 떨어지면 §8-0처럼 고친 말의 원문이 `raw: true`로 들어간다.
+- 침묵·인식 실패면 문장은 그대로 두고 422 `EMPTY_ANSWER` / 503 `TRANSCRIPTION_FAILED`(다시 말하게 한다).
 
 #### `POST /api/handovers/{id}/document/sentences/{sid}/reask` → 201 질문 — 다시 묻게 하기
 
@@ -1686,7 +1720,17 @@ Accept-Ranges: bytes
 { "accept_gaps": false }
 ```
 - 빈 칸(`gaps`)이 있는데 `accept_gaps: false`면 409 `GAPS_REMAIN`, `detail`에 업무별 빈 칸 목록. 화면이 경고를 보여 주고 전임자가 확인하면 `true`로 다시 보낸다.
-- 승인하면 `phase: "preview"`, `approved_at`이 채워진다. 승인 뒤에도 문장 고치기는 할 수 있다(후임자 화면에 바로 반영).
+- 승인하면 `phase: "preview"`, `approved_at`이 채워진다.
+- 승인 화면용 알림은 `GET /document`의 `approval_notes`로 미리 본다: `{ "gaps": 4, "raw_sentences": 1, "pii_check_sentences": 2, "audio_pii_notice": true }`. `audio_pii_notice`는 녹음에 개인정보가 남아 있을 수 있음을 알리는 표시(늘 `true`, 화면이 문구를 보여 준다).
+- **승인 뒤에도** 고치기·말로 고치기·후임자 질문에 답하기를 할 수 있다. 바뀐 문장은 후임자 화면에 바로 반영되고 `changed_after_approval: true`가 붙는다. 다시 승인할 필요는 없다.
+
+#### 내보내기 — `GET /api/handovers/{id}/export.pdf` · `GET /api/handovers/{id}/export.docx`
+
+`application/pdf` · `application/vnd.openxmlformats-officedocument.wordprocessingml.document` 바이트, `Content-Disposition: attachment`. 전임자·후임자(승인 후) 토큰 모두.
+
+- 승인 전후 언제나 된다. 승인 전이면 문서 맨 위에 "초안 — 전임자 승인 전".
+- 업무별로 다섯 칸을 순서대로 넣는다. "정리 안 됨"·"전임자 수정"·"승인 후 바뀜" 표시는 글로 남기고, 빈칸은 "(아직 답 없음)". 녹음은 넣지 않고 문장마다 근거 답 번호만 적는다.
+- DOCX를 먼저 만들고 PDF는 LibreOffice로 변환한다. 변환에 실패하면 503 `EXPORT_FAILED`(DOCX는 따로 받을 수 있다).
 
 ### 8-6. 시연
 
@@ -1705,7 +1749,7 @@ Accept-Ranges: bytes
 
 #### `GET /api/handovers/{id}/successor/document` (후임자, 승인 후)
 
-§8-5와 같은 모양에서 `original_text`를 뺀다. `edited`는 남긴다("전임자 수정" 표시).
+§8-5와 같은 모양에서 `original_text`와 `approval_notes`를 뺀다. `edited`("전임자 수정")·`raw`("정리 안 됨")·`changed_after_approval`("승인 후 바뀜")·`masked`는 남긴다.
 
 #### `POST /api/handovers/{id}/successor/ask` — 인수인계서에 물어보기
 
@@ -1750,6 +1794,9 @@ Accept-Ranges: bytes
 | 409 | NOT_READY | 문서 변환·업무 뽑기가 끝나기 전에 시작 |
 | 409 | NOT_APPROVED_YET | 승인 전에 후임자 경로 |
 | 409 | GAPS_REMAIN | 빈 칸이 있는데 `accept_gaps` 없이 승인 |
+| 409 | TODAY_NOT_DONE | 오늘 몫을 끝내기 전에 더 하기 |
+| 409 | NOTHING_TO_PULL | 더 하기로 당길 질문이 없음 |
+| 503 | EXPORT_FAILED | PDF 변환 실패(DOCX는 받을 수 있음) |
 | 422 | DEPARTURE_TOO_SOON | 발령일이 너무 가까워 인터뷰 기간이 없음 |
 | 422 | NO_TASKS | 업무 없이 시작 |
 
@@ -1759,4 +1806,4 @@ Accept-Ranges: bytes
 
 - 토큰을 헤더 하나(`X-Handover-Token`)로 받을지, 전임자·후임자 헤더를 나눌지.
 - 업무 목록 뽑기·질문 만들기를 비동기(`tasks_status` 폴링)로 둘지, 시연 규모에서는 동기로 충분한지.
-- "말로 고치기"(기획서 4-3, "다음")를 나중에 넣을 때 `PATCH` 대신 녹음을 받는 경로를 따로 둘지.
+- 라이브 AI가 몇 초 안에 답하지 않으면 대본 대역으로 넘어갈지(설정값 이름과 기본값).
