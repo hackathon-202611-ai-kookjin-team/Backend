@@ -568,16 +568,16 @@ class Handover:
         """질문을 나중에(skipped) 또는 해당 없음(not_applicable)으로 처리한다."""
         q = self.question(question_id)
         if not q.is_open:
-            from app.domain.errors import InvalidTransitionError  # noqa: PLC0415
             raise InvalidTransitionError("이미 끝난 질문이에요.")
         if reason == "later":
             q.status = QuestionStatus.SKIPPED
-            next_day = today + timedelta(days=1)
-            q.scheduled_date = next_day
-            same_orders = [
-                x.order for x in self.questions if x.scheduled_date == next_day and x.id != q.id
-            ]
-            q.order = (min(same_orders) - 1) if same_orders else 0
+            if self.phase(today) is not Phase.REVIEW:
+                next_day = today + timedelta(days=1)
+                q.scheduled_date = next_day
+                same_orders = [
+                    x.order for x in self.questions if x.scheduled_date == next_day and x.id != q.id
+                ]
+                q.order = (min(same_orders) - 1) if same_orders else 0
         elif reason == "not_applicable":
             q.status = QuestionStatus.NOT_APPLICABLE
         else:
@@ -626,6 +626,7 @@ class Handover:
         if not overdue:
             return False
         pending = [q for q in self.queue() if q.is_open]
+        pending.sort(key=lambda q: q.status is not QuestionStatus.SKIPPED)
         done_today = sum(
             1
             for q in self.questions

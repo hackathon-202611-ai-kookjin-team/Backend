@@ -336,44 +336,27 @@ class HandoverService:
         today = self.today(handover)
         question = handover.skip(question_id, reason, today)
         if reason == "not_applicable":
-            task = handover.task(question.task_id)
-            task_name = task.name if task else "이 업무"
-            kind_label = {
-                QuestionKind.EXCEPTION: "예외",
-                QuestionKind.PEOPLE: "관련 담당자",
-                QuestionKind.SCHEDULE: "일정",
-                QuestionKind.MISTAKE: "실수",
-                QuestionKind.PRACTICE: "실무 절차",
-            }.get(question.kind, "관련 사항")
-            sentence_text = f"{task_name}에는 {kind_label}이 없음 (전임자 답)"
-            existing = {(s.section, s.text) for s in handover.task_sentences(question.task_id)}
-            sec = section_for(question.kind)
-            if (sec, sentence_text) not in existing:
+            turn = question.turns[0] if question.turns else None
+            if turn is not None:
                 answer = HandoverAnswer(
                     id=handover.new_id("a"),
                     question_id=question.id,
-                    turn_id=question.turns[0].id if question.turns else "",
-                    transcript=sentence_text,
+                    turn_id=turn.id,
+                    transcript="해당 없음",
                     answered_at=self._clock.now(),
                 )
                 handover.answers.append(answer)
-                basis = SentenceBasis(
-                    answer_id=answer.id,
-                    question_id=question.id,
-                    turn_id=answer.turn_id,
-                    quote=sentence_text,
-                )
-                handover.sentences.append(
-                    HandoverSentence(
-                        id=handover.new_id("s"),
-                        task_id=question.task_id,
-                        section=sec,
-                        text=sentence_text,
-                        basis=[basis],
-                        raw=True,
-                        added_on=today,
+                turn.transcript = "해당 없음"
+                turn.answer_id = answer.id
+                turn_index = question.turn_index(turn.id)
+                drafts = [
+                    SentenceDraft(
+                        section_for(question.kind),
+                        NONE_SENTENCE,
+                        (BasisDraft(turn_index, "해당 없음"),),
                     )
-                )
+                ]
+                _apply_sentences(handover, question, turn_index, drafts, today)
         self._repo.save(handover)
         return question
 
