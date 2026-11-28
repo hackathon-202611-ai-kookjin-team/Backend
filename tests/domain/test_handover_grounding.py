@@ -146,6 +146,7 @@ def test_conjunction_gwa_is_not_a_missing_department() -> None:
     # "계약일과 위반 표기일" — 조사 "과"가 붙은 말. 앞말이 근거에 있으면 통과한다
     basis = ["매매 계약일이랑 위반 표기일을 비교해 봐요."]
     assert handover_sentence_problems("매매 계약일과 위반 표기일을 비교한다.", basis) == []
+    assert handover_sentence_problems("매매 계약일과의 차이, 계약일과도 비교한다.", basis) == []
     assert handover_sentence_problems("건물대장과 위반 표기일을 비교한다.", basis) != []
 
 

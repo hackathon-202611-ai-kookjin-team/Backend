@@ -750,12 +750,16 @@ def _org_base(base: str) -> str | None:
     return None if rejected else base
 
 
+# 조사 "과" 뒤에 더 붙을 수 있는 것("건물과", "건물과도", "건물과의"). "건축과로"·"건축과에"는 부서다.
+_AFTER_CONJUNCTION_GWA = frozenset({"", "는", "의", "도", "만"})
+
+
 @dataclass(frozen=True, slots=True)
 class _Org:
     name: str
     bare: bool  # 조사 없이 낱말 그대로("위생과 식품위생팀"의 "위생과")
-    # "…과"로 끝나는데 앞 글자에 받침이 있으면 조사 "과"일 수도 있다("계약일과 위반 표기일").
-    # 그때는 조사를 뗀 말이 근거에 있어도 통과한다.
+    # "…과"로 끝나는데 앞 글자에 받침이 있으면 조사 "과"일 수도 있다("계약일과 위반 표기일",
+    # "건물과도"). 그때는 조사를 뗀 말이 근거에 있어도 통과한다.
     stem: str = ""
 
 
@@ -764,9 +768,13 @@ def _org_in_word(word: str) -> _Org | None:
         name = _org_base(base)
         if name is None:
             continue
-        bare = base == word
-        ambiguous = bare and name.endswith("과") and _has_final_consonant(name[-2])
-        return _Org(name, bare, name[:-1] if ambiguous else "")
+        tail = word[len(base) :]
+        ambiguous = (
+            tail in _AFTER_CONJUNCTION_GWA
+            and name.endswith("과")
+            and _has_final_consonant(name[-2])
+        )
+        return _Org(name, not tail, name[:-1] if ambiguous else "")
     return None
 
 
