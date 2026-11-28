@@ -1,9 +1,11 @@
-# 설명해봐 — 백엔드 (seolmyeong-backend)
+# 넘겨줘 — 백엔드 (Backend)
 
-학생이 낸 과제의 한 곳을 짚어 묻고, 학생은 말로 답하고, 교수는 근거를 보고 직접 판단하는 구술 확인 서비스 **설명해봐**의 API 서버입니다.
+자리를 옮기는 공무원에게 AI가 발령일까지 매일 몇 개씩 업무 문서를 짚어 묻고, 말로 답한 노하우를 후임자용 인수인계서로 만드는 서비스 **넘겨줘**의 API 서버입니다.
 
-- 공통 지침·설계 문서: [seolmyeong-docs](https://github.com/2026-VibeThon-AID/seolmyeong-docs)
-- 화면: [seolmyeong-frontend](https://github.com/2026-VibeThon-AID/seolmyeong-frontend)
+> 지금 들어 있는 코드와 아래 실행·구조 설명은 이전 프로젝트 **설명해봐**에서 가져온 것입니다. 넘겨줘 기능은 [`API.md`](./API.md) §8(초안)과 docs의 `design/SPEC.md`를 기준으로 만들고 있습니다.
+
+- 공통 지침·기획서·SPEC: [docs](https://github.com/choiheesonghwang/docs)
+- 화면: [Frontend](https://github.com/choiheesonghwang/Frontend)
 - API 계약(기준): [`API.md`](./API.md) · 작업 규칙: [`CLAUDE.md`](./CLAUDE.md)
 
 ## 실행
@@ -11,10 +13,10 @@
 두 저장소를 같은 폴더에 나란히 받습니다.
 
 ```bash
-git clone https://github.com/2026-VibeThon-AID/seolmyeong-backend.git
-git clone https://github.com/2026-VibeThon-AID/seolmyeong-frontend.git
+git clone https://github.com/choiheesonghwang/Backend.git
+git clone https://github.com/choiheesonghwang/Frontend.git
 
-cd seolmyeong-backend
+cd Backend
 cp .env.example .env      # 키는 팀 비공개 채널로만 공유. 비워 두면 시연용 AI로 동작
 uv sync
 uv run uvicorn app.main:app --port 8000 --reload --reload-dir app
@@ -23,7 +25,7 @@ uv run uvicorn app.main:app --port 8000 --reload --reload-dir app
 다른 터미널에서 프론트엔드를 띄웁니다.
 
 ```bash
-cd seolmyeong-frontend
+cd Frontend
 pnpm install
 pnpm dev --port 5173
 ```
@@ -51,7 +53,7 @@ uv run pytest -q && uv run ruff check && uv run mypy app
 1. **휴대폰**: Tailscale 앱에서 GitHub로 로그인하고 tailnet `2026-vibethon-aid.org.github`를 고릅니다(VPN 켜짐 확인).
 2. **프런트엔드를 띄울 PC**: 같은 tailnet에 연결한 뒤
    ```bash
-   # seolmyeong-frontend: 공유 백엔드에 붙을 때 .env.local 에 VITE_PROXY_TARGET=http://100.104.217.76:8100
+   # Frontend: 공유 백엔드에 붙을 때 .env.local 에 VITE_PROXY_TARGET=http://100.104.217.76:8100
    pnpm dev --port 5173
    tailscale serve --bg 5173      # → https://<PC이름>.<tailnet>.ts.net 으로 5173을 tailnet에 연다
    tailscale serve status         # 주소 확인. 끝나면 tailscale serve reset
