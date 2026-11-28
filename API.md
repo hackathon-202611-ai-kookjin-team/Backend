@@ -1763,6 +1763,7 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 ```
 - 반영하면 첫 번째 선택 문장의 id를 이어 쓰고(`edited: true`, `original_text`에 원래 문장), 나머지는 교체된다.
 - 근거(`basis`)는 선택 문장들의 근거 합 + 고친 말(`answer_id`가 `ve-a…`). 고친 말 녹음은 다른 답과 같은 `GET …/answers/{answer_id}/audio`로 들린다(전임자 언제나, 후임자 승인 뒤). 녹음 없이 받아쓰기만 보냈으면 404 `AUDIO_NOT_FOUND`.
+- 같은 녹음을 `GET /api/handovers/{id}/voice-edit-audio/{audio_id}`(`audio_id` = 근거의 `answer_id`)로도 받을 수 있다. 권한·오류는 위와 같다. 화면은 답 녹음 주소를 쓰면 된다.
 - 오류: 404 `PROPOSAL_NOT_FOUND`, 409 `PROPOSAL_STALE`(제안 이후 문장이 바뀜 — 다시 제안하게 한다), 401/403.
 
 ##### `DELETE /api/handovers/{id}/document/voice-edit/{proposal_id}` → 204 — 버리기
