@@ -1508,6 +1508,9 @@ Accept-Ranges: bytes
 
 - `documents[].kind`: `duty_table`(업무분장표, 필수) · `manual`(매뉴얼·지침, 필수) · `previous_handover` · `memo_list`(공문 목록) · `complaint_log`(민원 대장) · `law` · `other`. 문서 없이 시작하면 `documents: []`.
 - `documents[].status`: `ready | failed`. 변환은 §1~§7과 같은 쪽 그림 변환(HWP·DOCX·PDF·사진, 25MB)이고, 만들기 요청 안에서 끝난다(§8-9).
+  - `ready`: 쪽 그림과 쪽마다 글자를 얻었다. `pages`는 실제 쪽 수(앞 30쪽까지, `SEOLMYEONG_MAX_PAGES`).
+  - `failed`: 깨진 파일·지원 안 하는 형식·LibreOffice 없음 등으로 바꾸지 못했다. `pages: 0`, 쪽 그림 없음. **그 문서만 실패하고 만들기 요청은 201로 계속된다**(다른 문서는 그대로 변환·업무 뽑기). 화면은 "이 문서는 읽지 못했어요"를 보여 준다.
+  - 시연 시드(§8-6)의 문서(PDF)도 같은 변환을 거친다.
 - `tasks_status`: `ready` · `failed`(AI와 대본 대역 모두 업무를 뽑지 못함 → 빈 목록, 화면은 직접 입력을 권한다). 폴링하지 않는다(§8-9).
 - `tasks[].source`: `document`(문서에서 뽑음) · `manual`(전임자가 직접 넣음). `progress`는 0~100, 그 업무에 배정된 질문 중 답했거나 "해당 없음"인 비율.
 - `progress`는 전체 질문 기준 같은 비율.
@@ -1529,6 +1532,14 @@ Accept-Ranges: bytes
 - 문서가 있으면 **변환과 업무 뽑기가 끝날 때까지 기다렸다가** 답한다(업무 뽑기 최대 25초, 넘으면 대본 대역, §8-9). 화면은 그동안 "문서를 읽고 있어요"를 보여 준다. 문서 없이 시작하면 `source: "manual"`.
 
 #### `GET /api/handovers/{id}` → `Handover` (전임자)
+
+#### `GET /api/handovers/{id}/documents/{document_id}/pages/{page}.png?w=1600` — 쪽 그림
+
+PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000, 생략하면 원본 긴 변 1600px), 목록 썸네일은 `?w=360`, `Cache-Control: private, max-age=86400, immutable`. `page`는 1부터.
+
+- 전임자 토큰, 또는 **승인 뒤** 후임자 토큰(승인 전 후임자 토큰은 409 `NOT_APPROVED_YET`). `<img>`는 `?token=<토큰>`.
+- 없는 문서·없는 쪽·변환에 실패한 문서(`status: "failed"`)는 404 `PAGE_NOT_FOUND`.
+- 질문의 `anchor`(§8-4)가 짚는 곳은 이 그림 위에 `box`로 그린다.
 
 #### `PUT /api/handovers/{id}/tasks` → `Handover` — 업무 목록 고치기·순서 정하기
 
@@ -1586,6 +1597,9 @@ Accept-Ranges: bytes
 - `kind`: `exception`(예외) · `people`(사람) · `schedule`(일정) · `mistake`(실수) · `practice`(실무) · `reask`(전임자가 "다시 묻게 하기"로 만든 것) · `successor`(후임자가 넘긴 질문, §8-7).
 - `status`: `pending | answered | skipped`(나중에, 다음 날로 미룸) `| not_applicable`.
 - `anchor`는 §4의 `region` 모양에 `document_id`를 더한 것. 문서 없이 시작한 업무와 `successor` 질문은 `null`.
+  - 질문이 만들어질 때(시작 `start`, 시드) 서버가 그 문서 그 쪽에서 `excerpt`가 들어 있는 글 블록(문단·표)을 찾아 `box`(쪽 크기에 대한 0~1 비율, 왼쪽 위 원점)·`block`(1부터)·`region_kind`(`text`|`table`|`figure`)를 채운다. 띄어쓰기·줄바꿈 차이는 무시하고, 이어진 두세 블록에 걸치면 그 블록들을 합친 상자다. 화면은 쪽 그림(§8-3) 위에 이 상자를 그린다.
+  - `label`은 "문서 이름(확장자 뺌) N쪽"(예: `처리지침.pdf` → "처리지침 1쪽"). 줄·문단 번호로 말하지 않는다.
+  - 못 찾으면(문서 변환 실패, 글자가 없는 쪽, 인용이 문서에 없음) `box`·`block`은 `null`이고 질문은 그대로 나간다. 화면은 `label`과 `excerpt`만 보여 준다.
 - `turns[].quote`: 꼬리질문이 인용한 직전 답의 표현. 서버가 직전 전사본에 그대로 있는지 확인한 것만 나간다.
 - 오늘 몫을 다 끝내면 `questions`는 오늘 답한 것만 담고 `done == total`.
 
@@ -1799,7 +1813,7 @@ Accept-Ranges: bytes
 | 422 | DEPARTURE_TOO_SOON | 발령일이 너무 가까워 인터뷰 기간이 없음 |
 | 422 | NO_TASKS | 업무 없이 시작 |
 
-그 밖(`VALIDATION_ERROR`, `EMPTY_ANSWER`, `TRANSCRIPTION_FAILED`, `ANSWER_IN_PROGRESS`, `SPEECH_NOT_AVAILABLE`)은 §2와 같다.
+그 밖(`VALIDATION_ERROR`, `EMPTY_ANSWER`, `TRANSCRIPTION_FAILED`, `ANSWER_IN_PROGRESS`, `SPEECH_NOT_AVAILABLE`, `PAGE_NOT_FOUND`)은 §2와 같다.
 
 ### 8-9. 결정 (2026-11-28)
 
