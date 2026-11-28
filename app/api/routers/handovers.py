@@ -192,26 +192,37 @@ def sentence_out(sentence: HandoverSentence, today: date) -> s.SentenceOut:
 def document_out(service: HandoverService, handover: Handover) -> s.HandoverDocumentViewOut:
     today = service.today(handover)
     tasks = []
+    all_sentences = handover.sentences
+    gaps_total = 0
     for task in handover.ordered_tasks():
         mine = handover.task_sentences(task.id)
         cells = {
             section.value: [sentence_out(x, today) for x in mine if x.section is section]
             for section in SECTIONS
         }
+        task_gaps = handover.gaps(task.id)
+        gaps_total += len(task_gaps)
         tasks.append(
             s.DocumentTaskOut(
                 task_id=task.id,
                 name=task.name,
                 progress=handover.progress(task.id),
                 sections=s.SectionsOut(**cells),
-                gaps=[g.value for g in handover.gaps(task.id)],
+                gaps=[g.value for g in task_gaps],
             )
         )
+    approval_notes = s.ApprovalNotesOut(
+        gaps=gaps_total,
+        raw_sentences=sum(1 for s_ in all_sentences if s_.raw),
+        pii_check_sentences=sum(1 for s_ in all_sentences if s_.pii_check),
+        audio_pii_notice=any(a.has_audio for a in handover.answers),
+    )
     return s.HandoverDocumentViewOut(
         handover_id=handover.id,
         today=today,
         progress=handover.progress(),
         approved_at=handover.approved_at,
+        approval_notes=approval_notes,
         tasks=tasks,
     )
 
@@ -255,6 +266,8 @@ def answer_out(result: AnswerResult) -> s.AnswerOut:
         turn_id=answer.turn_id,
         answer_id=answer.id,
         transcript=answer.transcript,
+        masked=answer.masked,
+        pii_check=answer.pii_check,
         next_turn=turn_out(handover, question, result.next_turn) if result.next_turn else None,
         question_done=question.is_done,
         document_changes=s.DocumentChangesOut(
@@ -400,6 +413,25 @@ async def start_handover(
 
 
 # ── 오늘의 질문 ───────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/handovers/{handover_id}/questions/{question_id}/skip",
+    response_model=s.TodayQuestionOut,
+)
+async def skip_question(
+    handover_id: str,
+    question_id: str,
+    body: s.SkipIn,
+    request: Request,
+    container: ContainerDep,
+) -> s.TodayQuestionOut:
+    service = container.handover
+    token = _token(request)
+    service.skip(handover_id, token, question_id, body.reason)
+    handover = service.owner(handover_id, token)
+    question = handover.question(question_id)
+    return question_out(handover, question)
 
 
 @router.get("/handovers/{handover_id}/today", response_model=s.TodayOut)
