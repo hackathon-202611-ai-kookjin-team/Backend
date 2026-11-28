@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     follow_up_timeout_sec: float = 6.0
     # 비동기 세션 시작(`?async=1`)에서 제출물 읽기 + 질문 생성 전체에 주는 시간. 넘으면 실패로 돌린다.
     generation_timeout_sec: float = 240.0
+    # 넘겨줘 AI가 이 시간 안에 답하지 않거나 실패하면 그 작업만 대본 대역으로 넘어간다(API §8-9).
+    # 꼬리질문은 위 `follow_up_timeout_sec`을 같이 쓴다.
+    handover_tasks_timeout_sec: float = 25.0
+    handover_questions_timeout_sec: float = 35.0
+    handover_summary_timeout_sec: float = 15.0
+    handover_answer_timeout_sec: float = 15.0  # 후임자 답(지금은 대본 대역만 — 설정만 둔다)
 
     # 저장소: "file"이면 세션·과제·프로필·녹음·쪽 그림·프레임을 `data_dir`에 적어 서버를 다시 켜도
     # 응시가 이어진다(개발 서버 기본값). "memory"는 켤 때마다 비어 있다(테스트).
