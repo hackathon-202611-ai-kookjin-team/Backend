@@ -32,6 +32,21 @@ sudo tailscale funnel --https=443 off # 닫기(팀만 쓰려면 다시 sudo tail
 ```
 - 공개해도 넘겨줘 경로는 인수인계마다 토큰(`X-Handover-Token`)으로 잠겨 있다. 공개 전에 `/api/health`의 `warnings`를 확인한다.
 
+## 자동 반영(main에 병합되면 서버에 저절로)
+서버의 systemd 타이머가 90초마다 `deploy/auto-deploy.sh`를 부른다. Backend·Frontend `main`에 새 커밋이 있으면 받아서 **빌드부터 하고, 성공했을 때만** 컨테이너를 바꾼다(빌드가 실패하면 돌던 화면이 그대로 남는다). 바뀔 때 10~30초 끊긴다.
+```bash
+# 처음 한 번(서버)
+sudo cp deploy/systemd/neomgyeojwo-deploy.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now neomgyeojwo-deploy.timer
+# 리허설·녹화 중에는 멈추기 / 다시 켜기
+touch ~/neomgyeojwo/FREEZE
+rm ~/neomgyeojwo/FREEZE
+# 기록·상태
+tail -f ~/neomgyeojwo/auto-deploy.log
+systemctl list-timers neomgyeojwo-deploy.timer
+```
+- 서버의 Backend·Frontend 폴더는 직접 고치지 않는다(빨리 감기가 막혀 반영이 멈춘다).
+
 ## 끄기
 ```bash
 docker compose -f deploy/compose.yaml down
