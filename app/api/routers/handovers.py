@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import date
 from typing import Annotated
@@ -15,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.api import schemas_handover as s
 from app.api.deps import ContainerDep, read_audio, read_limited
+from app.api.routers.student import speech_response
 from app.application.errors import InvalidSourceError
 from app.application.handover_ports import StoredFile
 from app.application.use_cases.handover import (
@@ -123,8 +125,14 @@ def turn_out(handover: Handover, question: HandoverQuestion, turn: Turn) -> s.Tu
         quote=turn.quote,
         status="answered" if turn.answered else "pending",
         transcript=turn.transcript,
-        speech_url=f"/api/handovers/{handover.id}/questions/{question.id}/turns/{turn.id}/speech",
+        speech_url=f"/api/handovers/{handover.id}/questions/{question.id}/turns/{turn.id}/speech"
+        f"?v={speech_version(turn.prompt)}",
     )
+
+
+def speech_version(prompt: str) -> str:
+    """`speech_url`의 `?v=`: 문장의 지문. 문장이 바뀌면 주소가 바뀌어 브라우저 캐시를 피한다."""
+    return hashlib.sha256(" ".join(prompt.split()).encode()).hexdigest()[:10]
 
 
 def question_out(handover: Handover, question: HandoverQuestion) -> s.TodayQuestionOut:
@@ -426,7 +434,7 @@ async def answer_turn(
     client_attempt_id: Annotated[str | None, Form()] = None,
     duration_sec: Annotated[float | None, Form(ge=0)] = None,
 ) -> s.AnswerOut:
-    """타자 답(`transcript`)은 늘 허용. 녹음이면 아직 서버 인식이 없어 `device_transcript`를 쓴다."""
+    """타자 답(`transcript`)은 늘 허용. 녹음이면 서버 인식이 기준, 실패하면 `device_transcript`를 쓴다."""
     clip = await read_audio(audio, container.settings.max_audio_bytes)
     result = await container.handover.answer(
         AnswerCommand(
@@ -444,12 +452,17 @@ async def answer_turn(
     return answer_out(result)
 
 
-@router.get("/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/speech")
+@router.get(
+    "/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/speech",
+    response_class=Response,
+    responses={200: {"content": {"audio/mpeg": {}}, "description": "질문을 읽어 주는 소리"}},
+)
 async def get_speech(
     handover_id: str, question_id: str, turn_id: str, request: Request, container: ContainerDep
 ) -> Response:
-    """질문 읽어 주기 — 아직 없다(늘 404 `SPEECH_NOT_AVAILABLE`, 화면은 글로 진행)."""
-    container.handover.speech(handover_id, _token(request), question_id, turn_id)
+    """질문 읽어 주기(`audio/mpeg`, `X-Speech-Duration-Ms`). 없으면 404 `SPEECH_NOT_AVAILABLE`(글로 진행)."""
+    clip = await container.handover.speech(handover_id, _token(request), question_id, turn_id)
+    return speech_response(clip)
 
 
 # ── 인수인계서 ────────────────────────────────────────────────────────────

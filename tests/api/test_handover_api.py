@@ -114,11 +114,11 @@ def test_demo_flow_from_seed_to_successor(client: TestClient) -> None:
     assert live["turns"][0]["prompt"] == LIVE_PROMPT and live["kind"] == "exception"
     assert live["anchor"]["excerpt"] == "접수 후 3일 이내 소관 부서로 이관한다."
     assert live["anchor"]["label"] == "위반건축물_처리지침 1쪽"
-    assert live["turns"][0]["speech_url"].endswith(
-        f"/questions/{live['id']}/turns/{live['id']}-t1/speech"
+    assert (
+        f"/questions/{live['id']}/turns/{live['id']}-t1/speech?v=" in live["turns"][0]["speech_url"]
     )
 
-    # 읽어 주기는 아직 없다
+    # 음성 합성이 꺼져 있으면(fake) 읽어 주기는 404, 화면은 글로 진행한다
     speech = client.get(live["turns"][0]["speech_url"], headers=auth(owner))
     error(speech, 404, "SPEECH_NOT_AVAILABLE")
 
