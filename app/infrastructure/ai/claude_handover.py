@@ -16,10 +16,12 @@ from typing import Any
 from app.application.handover_ports import (
     AnchorDraft,
     BasisDraft,
+    DocumentSentence,
     HandoverFollowUpDraft,
     HandoverQuestionDraft,
     InterviewRequest,
     SentenceDraft,
+    SuccessorReply,
     UploadedDocument,
 )
 from app.domain.grounding import contains
@@ -497,3 +499,59 @@ def _sentence_draft(item: Any) -> SentenceDraft | None:
         basis.append(BasisDraft(turn=turn, quote=str(raw.get("quote", "")).strip()))
     text = " ".join(str(item.get("text", "")).split())
     return SentenceDraft(section=section, text=text, basis=tuple(basis))
+
+
+# ── 후임자 답 ─────────────────────────────────────────────────────────────
+
+SUCCESSOR_MAX_CHARS = 6_000  # 프롬프트에 싣는 인수인계서 문장 전체의 글자 수
+
+
+class ClaudeSuccessorAnswerer:
+    """`SuccessorAnswerer` 구현. 주어진 인수인계서 문장에서만 답하고, 사용한 문장 id를 함께 돌려준다.
+
+    모델이 없는 id를 내면 그 id는 버린다. 남은 근거가 없거나 answer가 null이면 None(넘긴다)."""
+
+    def __init__(
+        self, client: ClaudeJsonClient, *, model: str, timeout_sec: float | None = None
+    ) -> None:
+        self._client = client
+        self._model = model
+        self._timeout = timeout_sec
+
+    async def answer(
+        self, question: str, sentences: Sequence[DocumentSentence]
+    ) -> SuccessorReply | None:
+        if not sentences:
+            return None
+        sentence_map = {s.id: s for s in sentences}
+        budget = SUCCESSOR_MAX_CHARS
+        lines = []
+        for s in sentences:
+            line = f"[id={s.id}] ({s.task_name} / {s.section.value}) {s.text}"
+            if budget <= 0:
+                break
+            lines.append(line[:budget])
+            budget -= len(line)
+        data = await self._client.complete_json(
+            model=self._model,
+            system=prompts.SUCCESSOR_SYSTEM,
+            user=prompts.SUCCESSOR_USER.format(
+                question=question,
+                sentences="\n".join(lines),
+            ),
+            schema=prompts.SUCCESSOR_SCHEMA,
+            max_tokens=600,
+            effort="low",
+            timeout_sec=self._timeout,
+            purpose="넘겨줘 후임자 답",
+            fast=True,
+        )
+        raw_answer = data.get("answer")
+        if not raw_answer:
+            return None
+        raw_ids = data.get("sentence_ids") or []
+        valid_ids = tuple(sid for sid in raw_ids if isinstance(sid, str) and sid in sentence_map)
+        if not valid_ids:
+            logger.info("넘겨줘 후임자 답: 근거 문장 id가 하나도 맞지 않아 넘김")
+            return None
+        return SuccessorReply(answer=str(raw_answer), sentence_ids=valid_ids)

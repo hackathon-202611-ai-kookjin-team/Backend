@@ -16,6 +16,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from app.application.handover_ports import (
+    DocumentSentence,
     HandoverFollowUpDraft,
     HandoverQuestionDraft,
     HandoverQuestionWriter,
@@ -23,6 +24,8 @@ from app.application.handover_ports import (
     InterviewFollowUp,
     InterviewRequest,
     SentenceDraft,
+    SuccessorAnswerer,
+    SuccessorReply,
     TaskExtractor,
     UploadedDocument,
 )
@@ -276,3 +279,69 @@ class FallbackHandoverSummarizer:
             if time.monotonic() - started > self._timeout / 2:
                 break
         raise _RejectedError("; ".join(problems))
+
+
+SuccessorValidator = Callable[[str, Sequence[str]], list[str]]
+"""후임자 답 근거 검사 `(answer, sentence_texts) -> 문제 목록`(`app/domain/grounding.py`)."""
+
+
+class SuccessorAnswererDrafter(Protocol):
+    async def answer(
+        self, question: str, sentences: Sequence[DocumentSentence]
+    ) -> SuccessorReply | None: ...
+
+
+class FallbackSuccessorAnswerer:
+    """`SuccessorAnswerer`: 실제 Claude 답 → `validate` 근거 검사 → 걸리면 한 번 다시 → 그래도면 대역.
+
+    실제 답이 None(문장으로 답할 수 없음)이면 그대로 None — 대역으로 넘기지 않는다(지어내지 않음).
+    시간 초과·예외 → 대역."""
+
+    def __init__(
+        self,
+        live: SuccessorAnswererDrafter,
+        fallback: SuccessorAnswerer,
+        *,
+        timeout_sec: float,
+        validate: SuccessorValidator | None = None,
+    ) -> None:
+        self._live = live
+        self._fallback = fallback
+        self._timeout = timeout_sec
+        self._validate = validate
+
+    async def answer(
+        self, question: str, sentences: Sequence[DocumentSentence]
+    ) -> SuccessorReply | None:
+        try:
+            return await asyncio.wait_for(self._attempt(question, sentences), self._timeout)
+        except _RejectedError:
+            pass
+        except Exception as exc:
+            logger.warning("넘겨줘 후임자 답 실패(%s) → 대본 대역", _why(exc))
+        return await self._fallback.answer(question, sentences)
+
+    async def _attempt(
+        self, question: str, sentences: Sequence[DocumentSentence]
+    ) -> SuccessorReply | None:
+        started = time.monotonic()
+        reply = await self._live.answer(question, sentences)
+        if reply is None:
+            return None
+        if self._validate is None:
+            return reply
+        sentence_texts = [s.text for s in sentences if s.id in set(reply.sentence_ids)]
+        problems = self._validate(reply.answer, sentence_texts)
+        if not problems:
+            return reply
+        logger.info("넘겨줘 후임자 답 검사에 걸림: %s", problems)
+        if time.monotonic() - started > self._timeout / 2:
+            raise _RejectedError("; ".join(problems))
+        reply2 = await self._live.answer(question, sentences)
+        if reply2 is None:
+            return None
+        sentence_texts2 = [s.text for s in sentences if s.id in set(reply2.sentence_ids)]
+        problems2 = self._validate(reply2.answer, sentence_texts2)
+        if not problems2:
+            return reply2
+        raise _RejectedError("; ".join(problems2))

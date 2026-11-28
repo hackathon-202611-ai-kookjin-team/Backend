@@ -7,11 +7,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from app.application.handover_ports import (
+    DocumentSentence,
     HandoverFollowUpDraft,
     HandoverQuestionDraft,
     InterviewRequest,
     InterviewTurn,
     SentenceDraft,
+    SuccessorReply,
     UploadedDocument,
 )
 from app.domain.handover import (
@@ -26,12 +28,14 @@ from app.infrastructure.ai.claude_handover import (
     ClaudeHandoverSummarizer,
     ClaudeInterviewFollowUp,
     ClaudeQuestionWriter,
+    ClaudeSuccessorAnswerer,
     ClaudeTaskExtractor,
 )
 from app.infrastructure.ai.handover_fallback import (
     FallbackHandoverSummarizer,
     FallbackInterviewFollowUp,
     FallbackQuestionWriter,
+    FallbackSuccessorAnswerer,
     FallbackTaskExtractor,
 )
 
@@ -337,6 +341,95 @@ async def test_summary_timeout_error_or_empty_falls_back() -> None:
         wrapper, fallback = _summarizer(stub, timeout=0.05)
         drafts = await wrapper.summarize(_request())
         assert fallback.calls == 1 and drafts[0].raw
+
+
+# ── 후임자 답 ─────────────────────────────────────────────────────────────
+
+
+def _doc_sentences() -> list[DocumentSentence]:
+    return [
+        DocumentSentence(
+            id="s1",
+            task_name="민원 접수",
+            section=Section.PROCEDURE,
+            text="접수 후 3일 이내 소관 부서로 이관한다.",
+        ),
+        DocumentSentence(
+            id="s2",
+            task_name="민원 접수",
+            section=Section.PEOPLE,
+            text="도로를 점용한 경우는 건설과로 넘긴다.",
+        ),
+    ]
+
+
+class FakeSuccessorAnswerer:
+    def __init__(self, reply: SuccessorReply | None = None) -> None:
+        self.reply = reply
+        self.calls = 0
+
+    async def answer(
+        self, question: str, sentences: Sequence[DocumentSentence]
+    ) -> SuccessorReply | None:
+        self.calls += 1
+        return self.reply
+
+
+GOOD_REPLY = SuccessorReply(answer="건설과로 넘기면 돼요.", sentence_ids=("s2",))
+
+
+def _successor(
+    stub: StubClaude, timeout: float = 1.0
+) -> tuple[FallbackSuccessorAnswerer, FakeSuccessorAnswerer]:
+    fallback = FakeSuccessorAnswerer(SuccessorReply(answer="대역 답이에요.", sentence_ids=("s1",)))
+    live = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    wrapper = FallbackSuccessorAnswerer(live, fallback, timeout_sec=timeout)
+    return wrapper, fallback
+
+
+async def test_successor_answered_returns_live_reply() -> None:
+    stub = StubClaude({"answer": "건설과로 넘기면 돼요.", "sentence_ids": ["s2"]})
+    wrapper, fallback = _successor(stub)
+    reply = await wrapper.answer("도로 점용은 누구한테요?", _doc_sentences())
+    assert reply is not None and reply.answer == "건설과로 넘기면 돼요."
+    assert fallback.calls == 0
+
+
+async def test_successor_null_answer_returns_none_without_fallback() -> None:
+    stub = StubClaude({"answer": None, "sentence_ids": None})
+    wrapper, fallback = _successor(stub)
+    reply = await wrapper.answer("문서에 없는 질문", _doc_sentences())
+    assert reply is None and fallback.calls == 0
+
+
+async def test_successor_timeout_falls_back() -> None:
+    stub = StubClaude({"answer": "건설과로요.", "sentence_ids": ["s2"]}, delay=0.5)
+    wrapper, fallback = _successor(stub, timeout=0.05)
+    reply = await wrapper.answer("질문", _doc_sentences())
+    assert fallback.calls == 1 and reply is not None and "대역" in reply.answer
+
+
+async def test_successor_exception_falls_back() -> None:
+    stub = StubClaude(RuntimeError("offline"))
+    wrapper, fallback = _successor(stub)
+    await wrapper.answer("질문", _doc_sentences())
+    assert fallback.calls == 1
+
+
+async def test_successor_bad_grounding_retries_then_falls_back() -> None:
+    bad = {"answer": "건설과 도로과로요.", "sentence_ids": ["s2"]}
+
+    def strict_validate(answer: str, sentence_texts: Sequence[str]) -> list[str]:
+        if "도로과" in answer:
+            return ["근거 문장에 없는 '도로과'"]
+        return []
+
+    stub = StubClaude(bad, bad)
+    fallback = FakeSuccessorAnswerer(SuccessorReply(answer="대역 답이에요.", sentence_ids=("s1",)))
+    live = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    wrapper = FallbackSuccessorAnswerer(live, fallback, timeout_sec=1.0, validate=strict_validate)
+    await wrapper.answer("질문", _doc_sentences())
+    assert fallback.calls == 1 and len(stub.calls) == 2
 
 
 # ── 질문 근거 검사 ──────────────────────────────────────────────────────────

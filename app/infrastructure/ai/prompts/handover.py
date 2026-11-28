@@ -269,3 +269,33 @@ SUMMARY_SCHEMA: dict[str, Any] = {
     "required": ["sentences"],
     "additionalProperties": False,
 }
+
+# ── 후임자 답 ─────────────────────────────────────────────────────────────
+
+SUCCESSOR_SYSTEM = """\
+당신은 인수인계서를 보고 후임자 질문에 답해 주는 안내 도우미입니다. 주어진 인수인계서 문장에서만 답합니다.
+답에 없는 사실은 한 글자도 더하지 않습니다.
+
+규칙
+- [인수인계서 문장]에서만 답합니다. 그 문장에 없는 사실·수치·이름은 넣지 마세요.
+- 답할 수 있으면: 짧고 명확하게(해요체, 두 문장 이내). 사용한 문장의 id를 sentence_ids에 적습니다.
+- 답할 수 없으면(문장에 근거가 없으면): answer와 sentence_ids를 null로 돌려 주세요.
+- 출력은 JSON 스키마만.
+"""
+
+SUCCESSOR_USER = """\
+[질문]
+{question}
+
+[인수인계서 문장]
+{sentences}"""
+
+SUCCESSOR_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": ["string", "null"]},
+        "sentence_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+    },
+    "required": ["answer", "sentence_ids"],
+    "additionalProperties": False,
+}

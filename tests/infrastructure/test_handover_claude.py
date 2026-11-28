@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.application.handover_ports import (
+    DocumentSentence,
     InterviewRequest,
     InterviewTurn,
     UploadedDocument,
@@ -20,6 +22,7 @@ from app.infrastructure.ai.claude_handover import (
     ClaudeHandoverSummarizer,
     ClaudeInterviewFollowUp,
     ClaudeQuestionWriter,
+    ClaudeSuccessorAnswerer,
     ClaudeTaskExtractor,
 )
 from app.infrastructure.ai.prompts import handover as prompts
@@ -264,6 +267,72 @@ async def test_summary_keeps_only_sentences_with_verbatim_basis_in_this_turn() -
     assert "[턴 0]" in user and "턴 1" in user
 
 
+# ── 후임자 답 ─────────────────────────────────────────────────────────────
+
+
+def _sentences() -> list[DocumentSentence]:
+    return [
+        DocumentSentence(
+            id="s1",
+            task_name="위반건축물 민원 접수·이관",
+            section=Section.PROCEDURE,
+            text="접수 후 3일 이내 소관 부서로 이관한다.",
+        ),
+        DocumentSentence(
+            id="s2",
+            task_name="위반건축물 민원 접수·이관",
+            section=Section.PEOPLE,
+            text="도로를 점용한 경우는 건설과로 넘긴다.",
+        ),
+        DocumentSentence(
+            id="s3",
+            task_name="위반건축물 민원 접수·이관",
+            section=Section.EXCEPTIONS,
+            text="예외적으로 도시과 협의가 필요할 수 있다.",
+        ),
+    ]
+
+
+async def test_handover_successor_answered_with_valid_ids() -> None:
+    stub = StubClaude(
+        {"answer": "도로를 점용한 경우는 건설과로 넘기면 돼요.", "sentence_ids": ["s2"]}
+    )
+    answerer = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    reply = await answerer.answer("도로 점용 민원은 누구한테 넘겨요?", _sentences())
+    assert reply is not None
+    assert reply.sentence_ids == ("s2",)
+    assert "건설과" in reply.answer
+    call = stub.calls[0]
+    assert "도로 점용 민원은" in call["user"]
+    assert "id=s1" in call["user"] and "id=s2" in call["user"]
+
+
+async def test_handover_successor_null_answer_returns_none() -> None:
+    stub = StubClaude({"answer": None, "sentence_ids": None})
+    answerer = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    assert await answerer.answer("문서에 없는 질문이에요", _sentences()) is None
+
+
+async def test_handover_successor_invalid_ids_dropped() -> None:
+    stub = StubClaude({"answer": "건설과로 넘겨요.", "sentence_ids": ["s2", "s999"]})
+    answerer = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    reply = await answerer.answer("누구한테 넘겨요?", _sentences())
+    assert reply is not None and reply.sentence_ids == ("s2",)
+
+
+async def test_handover_successor_all_invalid_ids_returns_none() -> None:
+    stub = StubClaude({"answer": "건설과로 넘겨요.", "sentence_ids": ["s999", "s888"]})
+    answerer = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    assert await answerer.answer("누구한테 넘겨요?", _sentences()) is None
+
+
+async def test_handover_successor_empty_sentences_returns_none() -> None:
+    stub = StubClaude()
+    answerer = ClaudeSuccessorAnswerer(stub, model="h")  # type: ignore[arg-type]
+    assert await answerer.answer("질문이에요", []) is None
+    assert stub.calls == []
+
+
 # ── 프롬프트 ──────────────────────────────────────────────────────────────
 
 
@@ -286,3 +355,17 @@ def test_follow_up_prompt_carries_spec_6_2() -> None:
         assert phrase in system, phrase
     assert "글자 그대로" in prompts.QUESTIONS_SYSTEM
     assert "글자 그대로" in prompts.SUMMARY_SYSTEM and "~한다" in prompts.SUMMARY_SYSTEM
+
+
+def test_structured_output_schemas_have_no_one_of() -> None:
+    """구조화 출력 스키마에 `oneOf`가 없어야 한다. Claude API가 이 꼴을 400으로 거부한다."""
+    schemas = [
+        prompts.TASKS_SCHEMA,
+        prompts.QUESTIONS_SCHEMA,
+        prompts.FOLLOW_UP_SCHEMA,
+        prompts.SUMMARY_SCHEMA,
+        prompts.SUCCESSOR_SCHEMA,
+    ]
+    for schema in schemas:
+        dumped = json.dumps(schema)
+        assert "oneOf" not in dumped, f"oneOf found in schema: {dumped[:200]}"

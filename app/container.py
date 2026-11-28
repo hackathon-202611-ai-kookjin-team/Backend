@@ -81,6 +81,7 @@ from app.domain.grounding import (
     handover_follow_up_problems,
     handover_question_problems,
     handover_sentence_problems,
+    successor_answer_problems,
 )
 from app.domain.session import AnswerHandling, SessionMode
 from app.infrastructure.ai.claude_client import ClaudeJsonClient
@@ -91,6 +92,7 @@ from app.infrastructure.ai.claude_handover import (
     ClaudeHandoverSummarizer,
     ClaudeInterviewFollowUp,
     ClaudeQuestionWriter,
+    ClaudeSuccessorAnswerer,
     ClaudeTaskExtractor,
 )
 from app.infrastructure.ai.claude_handwriting import ClaudeHandwritingReader
@@ -109,6 +111,7 @@ from app.infrastructure.ai.handover_fallback import (
     FallbackHandoverSummarizer,
     FallbackInterviewFollowUp,
     FallbackQuestionWriter,
+    FallbackSuccessorAnswerer,
     FallbackTaskExtractor,
 )
 from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber
@@ -488,9 +491,7 @@ def build_stores(settings: Settings) -> _Stores:
 def _live_handover_ai(
     settings: Settings | None, scripted: HandoverAi, ledger: UsageLedger | None
 ) -> HandoverAi:
-    """Anthropic 키가 있으면(`_live_toolkit`과 같은 조건) 실제 Claude + 대역 전환 감싸기, 없으면 대본 대역.
-
-    후임자 답은 아직 대본 대역 그대로다."""
+    """Anthropic 키가 있으면(`_live_toolkit`과 같은 조건) 실제 Claude + 대역 전환 감싸기, 없으면 대본 대역."""
     if settings is None or settings.ai_mode is not AiMode.LIVE or not settings.anthropic_api_key:
         return scripted
     claude = ClaudeJsonClient(
@@ -527,6 +528,12 @@ def _live_handover_ai(
             scripted.summarizer,
             timeout_sec=settings.handover_summary_timeout_sec,
             validate=handover_sentence_problems,  # 근거 검사(SPEC 6-3): 걸리면 한 번 다시, 또 걸리면 대역
+        ),
+        successor=FallbackSuccessorAnswerer(
+            ClaudeSuccessorAnswerer(claude, model=settings.follow_up_model),
+            scripted.successor,
+            timeout_sec=settings.handover_answer_timeout_sec,
+            validate=successor_answer_problems,  # 근거 검사: 걸리면 한 번 다시, 또 걸리면 대역
         ),
     )
 
