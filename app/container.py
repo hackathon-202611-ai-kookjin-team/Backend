@@ -547,7 +547,9 @@ def build_handover(
     demo = HandoverDemoLoader(demo_dir)
     if pages is None:
         pages = PdfDocumentPages(InMemoryPageImageStore(), OfficeConverter())
-    repository = FileHandoverRepository(data_dir) if data_dir is not None else InMemoryHandoverRepository()
+    repository = (
+        FileHandoverRepository(data_dir) if data_dir is not None else InMemoryHandoverRepository()
+    )
     return HandoverService(
         repository=repository,
         ai=_live_handover_ai(settings, scripted_handover_ai(demo), ledger),

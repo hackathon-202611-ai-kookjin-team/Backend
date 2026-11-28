@@ -472,12 +472,13 @@ class FileHandoverRepository(InMemoryHandoverRepository):
         self._flush(handover.id)
 
     def remove(self, handover_id: str) -> None:
+        prefix = f"{handover_id}/"
+        with self._lock:
+            keys = [k for k in self._files if k.startswith(prefix)]
         super().remove(handover_id)
         self._folder.delete(handover_id)
-        prefix = f"{handover_id}/"
-        for key in list(self._files):
-            if key.startswith(prefix):
-                self._blobs.delete(key)
+        for key in keys:
+            self._blobs.delete(key)
 
     def put_file(self, key: str, file: StoredFile) -> None:
         super().put_file(key, file)
