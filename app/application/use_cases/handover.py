@@ -81,6 +81,7 @@ from app.domain.handover import (
 
 KST = timezone(timedelta(hours=9))  # 기관 현지 날짜. 한국은 일광 절약 시간이 없다
 _NUMBER = re.compile(r"\d+")
+_SEED_LOCK = "\0demo-seed"  # 인수인계 id와 겹치지 않는 잠금 이름
 
 
 # ── 명령·결과 ─────────────────────────────────────────────────────────────
@@ -461,18 +462,22 @@ class HandoverService:
         return handover
 
     async def seed(self, *, reset: bool = False) -> SeedResult:
-        """demo.json으로 시연 인수인계를 만든다. 이미 있으면 그대로, `reset`이면 시드가 만든 것만 바꿔 끼운다."""
-        existing = self._repo.find_demo_seed()
-        if existing is not None and not reset:
-            return SeedResult(handover=self._load(existing.id), created=False)
-        pack = self._demo.load()
-        if pack is None:
-            raise SourceUnavailableError("넘겨줘 시연 데이터(demo.json)를 찾지 못했어요.")
-        if existing is not None:
-            self._repo.remove(existing.id)
-        handover = await self._seeded(pack)
-        self._repo.add(handover)
-        return SeedResult(handover=handover, created=True)
+        """demo.json으로 시연 인수인계를 만든다. 이미 있으면 그대로, `reset`이면 시드가 만든 것만 바꿔 끼운다.
+
+        문서 변환을 기다리는 동안 같은 요청이 또 와도 시드가 둘 생기지 않게 잠근다.
+        """
+        async with self._lock(_SEED_LOCK):
+            existing = self._repo.find_demo_seed()
+            if existing is not None and not reset:
+                return SeedResult(handover=self._load(existing.id), created=False)
+            pack = self._demo.load()
+            if pack is None:
+                raise SourceUnavailableError("넘겨줘 시연 데이터(demo.json)를 찾지 못했어요.")
+            handover = await self._seeded(pack)
+            if existing is not None:
+                self._repo.remove(existing.id)
+            self._repo.add(handover)
+            return SeedResult(handover=handover, created=True)
 
     async def _seeded(self, pack: HandoverDemoPack) -> Handover:
         """1일차 = 시드한 날의 이틀 전. 1·2일차 답과 문장을 기록해, 오늘이 3일차가 되게 한다."""

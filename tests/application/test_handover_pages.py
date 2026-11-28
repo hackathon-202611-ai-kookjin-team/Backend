@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
 
@@ -112,6 +113,12 @@ async def test_seed_converts_demo_documents_and_boxes_anchors(service: HandoverS
     assert all(d.status is DocumentStatus.READY and d.pages == 3 for d in seeded.documents)
     live = next(q for q in seeded.questions if q.prompt == LIVE_PROMPT)
     assert live.anchor is not None and live.anchor.box == Q9_BOX
+
+
+async def test_seed_requests_at_the_same_time_make_one_seed(service: HandoverService) -> None:
+    first, second = await asyncio.gather(service.seed(), service.seed())
+    assert sorted([first.created, second.created]) == [False, True]
+    assert first.handover.id == second.handover.id
 
 
 async def test_page_image_access_and_missing_pages(service: HandoverService) -> None:
