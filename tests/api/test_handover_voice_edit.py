@@ -276,3 +276,29 @@ def test_voice_edit_audio_plays_through_answer_audio_route(client: TestClient) -
     missing = client.get(f"/api/handovers/{hid}/answers/ve-a999/audio", headers=auth(owner))
     assert missing.status_code == 404
     assert missing.json()["code"] == "AUDIO_NOT_FOUND"
+
+
+def test_voice_edit_scripted_after_text_is_exact(client: TestClient) -> None:
+    """대본 모드: "A가 아니라 B"는 시드 문장에서 A 낱말만 B로 바꾼 글을 낸다(말의 나머지가 끼지 않는다)."""
+    handover = seed(client)
+    hid, owner = handover["id"], handover["owner_token"]
+    doc = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    target = next(
+        s
+        for t in doc["tasks"]
+        for ss in t["sections"].values()
+        for s in ss
+        if "세무과" in s["text"]
+    )
+
+    proposed = propose_voice_edit(
+        client, hid, owner, [target["id"]], "세무과가 아니라 징수과로 바꿔 줘"
+    )
+    assert proposed.status_code == 201, proposed.text
+    body = proposed.json()
+    assert body["fallback"] is False
+    assert body["after"][0]["text"] == target["text"].replace("세무과", "징수과", 1)
+
+    unchanged = propose_voice_edit(client, hid, owner, [target["id"]], "좀 더 짧게 정리해 줘")
+    assert unchanged.json()["fallback"] is True
+    assert unchanged.json()["after"][0]["text"] == target["text"]

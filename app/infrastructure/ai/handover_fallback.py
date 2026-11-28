@@ -358,11 +358,52 @@ class FallbackSuccessorAnswerer:
 # ── 말로 고치기 대역 ──────────────────────────────────────────────────────
 
 # "A(이/가) 아니라 B", "A 말고 B", "A를 B로 바꿔" 단순 치환 패턴
+# A·B는 낱말 하나(띄어쓰기 없는 덩어리). B 뒤의 조사·끝말(로·으로·이야·야·예요·이고…)은 떼어 낸다.
+_SUBST_END = r"(?:으로|로|이야|야|이에요|예요|입니다|이고|고|요)?(?=\s|$|[.,!?~])"
 _SUBST_PATTERNS = [
-    re.compile(r"(.+?)(?:이|가)\s*아니라\s*(.+)"),
-    re.compile(r"(.+?)\s*말고\s*(.+)"),
-    re.compile(r"(.+?)(?:을|를)\s*(.+?)(?:로|으로)\s*바꿔"),
+    re.compile(r"(\S+?)(?:이|가)?\s*아니라\s*(\S+?)" + _SUBST_END),
+    re.compile(r"(\S+?)(?:은|는|을|를)?\s*말고\s*(\S+?)" + _SUBST_END),
+    re.compile(r"(\S+?)(?:을|를)\s*(\S+?)(?:으로|로)\s*바꿔"),
 ]
+
+
+_JOSA_PAIRS = {
+    "이": ("이", "가"),
+    "가": ("이", "가"),
+    "을": ("을", "를"),
+    "를": ("을", "를"),
+    "은": ("은", "는"),
+    "는": ("은", "는"),
+    "과": ("과", "와"),
+    "와": ("과", "와"),
+}
+_JOSA_END = " \t\n.,!?~)"
+
+
+def _has_batchim(word: str) -> bool:
+    last = word[-1] if word else ""
+    return "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 != 0
+
+
+def _ends_with_rieul(word: str) -> bool:
+    last = word[-1] if word else ""
+    return "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 == 8
+
+
+def _swap_word(text: str, a: str, b: str) -> str:
+    """text의 첫 a를 b로 바꾸고, 바로 뒤 조사(이/가·을/를·은/는·과/와·으로/로)를 b에 맞춘다."""
+    i = text.index(a)
+    rest = text[i + len(a) :]
+    for long, short in (("으로", "로"),):
+        for josa in (long, short):
+            if rest.startswith(josa) and (len(rest) == len(josa) or rest[len(josa)] in _JOSA_END):
+                fit = short if (not _has_batchim(b) or _ends_with_rieul(b)) else long
+                return text[:i] + b + fit + rest[len(josa) :]
+    if rest[:1] in _JOSA_PAIRS and (len(rest) == 1 or rest[1] in _JOSA_END):
+        with_b, without_b = _JOSA_PAIRS[rest[0]]
+        fit = with_b if _has_batchim(b) else without_b
+        return text[:i] + b + fit + rest[1:]
+    return text[:i] + b + rest
 
 
 def _simple_substitute(text: str, instruction: str) -> str | None:
@@ -371,8 +412,8 @@ def _simple_substitute(text: str, instruction: str) -> str | None:
         m = pattern.search(instruction)
         if m:
             a, b = m.group(1).strip(), m.group(2).strip()
-            if a in text:
-                return text.replace(a, b, 1)
+            if a and b and a != b and a in text:
+                return _swap_word(text, a, b)
     return None
 
 
@@ -387,11 +428,11 @@ class ScriptedVoiceEditor:
         answer_transcripts: list[str],
         instruction: str,
     ) -> list[VoiceEditSentenceDraft] | None:
-        combined = " ".join([instruction, *answer_transcripts])
+        # 고친 말만 본다. 근거 답을 이어 붙이면 B가 답 글까지 넘어가 문장이 망가진다.
         result = []
         changed = False
         for s in sentences:
-            new_text = _simple_substitute(s.text, combined)
+            new_text = _simple_substitute(s.text, instruction)
             if new_text is not None:
                 result.append(VoiceEditSentenceDraft(section=s.section.value, text=new_text))
                 changed = True

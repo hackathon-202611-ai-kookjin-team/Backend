@@ -1746,8 +1746,9 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 }
 ```
 - `before`: 선택한 문장의 현재 스냅샷. `after`: AI가 제안한 고친 문장 목록.
-- `fallback: true`이면 AI 고치기 실패 — `after`는 `before`와 같다. 화면은 직접 편집을 권한다.
-- 오류: 422 `INVALID_HANDOVER`(문장 수 초과·다른 업무 혼합·받아쓰기 없음), 401/403.
+- `fallback: true`이면 고친 안을 만들지 못했다 — `after`는 `before`와 같다. 화면은 다시 말하기나 직접 고치기를 권한다.
+- 대본 모드(`AI_MODE=fake`)와 실제 AI가 실패했을 때는 "A(이/가) 아니라 B"·"A 말고 B"·"A를 B로 바꿔" 꼴의 말만 코드가 A→B로 바꾼다(바뀌면 `fallback: false`). 그 밖의 말은 `fallback: true`.
+- 오류: 422 `VALIDATION_ERROR`(문장 0개·6개 이상·다른 업무 섞임·받아쓰기 없음), 503 `TRANSCRIPTION_FAILED`, 404 `SENTENCE_NOT_FOUND`, 409 `MOVED_READ_ONLY`, 401/403.
 
 ##### `POST /api/handovers/{id}/document/voice-edit/{proposal_id}/apply` → `VoiceEditApply` — 반영
 
@@ -1761,6 +1762,7 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 }
 ```
 - 반영하면 첫 번째 선택 문장의 id를 이어 쓰고(`edited: true`, `original_text`에 원래 문장), 나머지는 교체된다.
+- 근거(`basis`)는 선택 문장들의 근거 합 + 고친 말(`answer_id`가 `ve-a…`). 고친 말 녹음은 다른 답과 같은 `GET …/answers/{answer_id}/audio`로 들린다(전임자 언제나, 후임자 승인 뒤). 녹음 없이 받아쓰기만 보냈으면 404 `AUDIO_NOT_FOUND`.
 - 오류: 404 `PROPOSAL_NOT_FOUND`, 409 `PROPOSAL_STALE`(제안 이후 문장이 바뀜 — 다시 제안하게 한다), 401/403.
 
 ##### `DELETE /api/handovers/{id}/document/voice-edit/{proposal_id}` → 204 — 버리기

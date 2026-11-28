@@ -9,7 +9,11 @@ import pytest
 from app.domain.grounding import voice_edit_problems
 from app.domain.handover import HandoverSentence, Section, SentenceBasis
 from app.infrastructure.ai.claude_handover import ClaudeVoiceEditor
-from app.infrastructure.ai.handover_fallback import FallbackVoiceEditor, ScriptedVoiceEditor
+from app.infrastructure.ai.handover_fallback import (
+    FallbackVoiceEditor,
+    ScriptedVoiceEditor,
+    _simple_substitute,
+)
 
 
 class StubClaude:
@@ -144,3 +148,58 @@ async def test_fallback_voice_editor_grounding_fail_falls_back_to_scripted() -> 
     if result is not None:
         for draft in result:
             assert "42" not in draft.text, "AI의 근거 없는 숫자가 최종 결과에 포함되면 안 된다"
+
+
+SUBST_TEXT = (
+    "소관이 애매한 민원은 공문부터 보내지 말고 상대 부서 건설과 담당자에게 먼저 전화로 묻는다."
+)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "expected"),
+    [
+        ("소관이 아니라 관할로 바꿔 줘", SUBST_TEXT.replace("소관", "관할", 1)),
+        ("소관 아니라 관할로", SUBST_TEXT.replace("소관", "관할", 1)),
+        ("건설과가 아니라 도로관리팀이야", SUBST_TEXT.replace("건설과", "도로관리팀", 1)),
+        ("공문 말고 협조문", SUBST_TEXT.replace("공문", "협조문", 1)),
+        ("공문을 협조문으로 바꿔 줘", SUBST_TEXT.replace("공문", "협조문", 1)),
+        (
+            "건설과가 아니라 도로관리팀이고, 두 문장을 하나로 합쳐 줘",
+            SUBST_TEXT.replace("건설과", "도로관리팀", 1),
+        ),
+        ("좀 더 짧게 정리해 줘", None),
+    ],
+)
+def test_simple_substitute_only_swaps_the_word(instruction: str, expected: str | None) -> None:
+    """대본 치환은 A 낱말만 B 낱말로 바꾸고, 말의 나머지("바꿔 줘" 등)를 문장에 넣지 않는다."""
+    assert _simple_substitute(SUBST_TEXT, instruction) == expected
+
+
+async def test_scripted_editor_ignores_basis_transcripts() -> None:
+    """근거 답 글은 치환 패턴에 섞지 않는다(섞으면 B가 답 글까지 넘어간다)."""
+    editor = ScriptedVoiceEditor()
+    sentence = _sentence(text=SUBST_TEXT)
+    result = await editor.rewrite(
+        task_name="업무",
+        sentences=[sentence],
+        answer_transcripts=["소관이 애매하면 공문 말고 전화부터 해요. 건설과 담당자가 잘 받아요."],
+        instruction="소관이 아니라 관할로 바꿔 줘",
+    )
+    assert result is not None
+    assert result[0].text == SUBST_TEXT.replace("소관", "관할", 1)
+
+
+@pytest.mark.parametrize(
+    ("text", "instruction", "expected"),
+    [
+        ("소관이 애매한 민원", "소관이 아니라 테스트과로 바꿔 줘", "테스트과가 애매한 민원"),
+        ("공문을 먼저 보낸다.", "공문 말고 전화", "전화를 먼저 보낸다."),
+        ("세무과와 협의한다.", "세무과가 아니라 징수팀이야", "징수팀과 협의한다."),
+        ("건설과로 이관한다.", "건설과가 아니라 도로관리팀이야", "도로관리팀으로 이관한다."),
+        ("건설과로 이관한다.", "건설과가 아니라 교통과야", "교통과로 이관한다."),
+        ("민원이다.", "민원 말고 진정", "진정이다."),
+    ],
+)
+def test_simple_substitute_fixes_particle(text: str, instruction: str, expected: str) -> None:
+    """바꾼 낱말 뒤 조사(이/가·을/를·은/는·과/와·으로/로)를 새 낱말에 맞춘다. '~이다'는 건드리지 않는다."""
+    assert _simple_substitute(text, instruction) == expected

@@ -823,6 +823,9 @@ class HandoverService:
             return orig, True
         if result is None:
             return orig, True
+        if [(d.section, d.text.strip()) for d in result] == [(d.section, d.text) for d in orig]:
+            # 바뀐 것이 없으면 "고치지 못함"으로 알린다(화면이 다시 말하기·직접 고치기를 권한다).
+            return orig, True
         return result, False
 
     async def _transcribe_voice_edit(

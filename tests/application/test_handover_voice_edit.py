@@ -392,3 +392,19 @@ def test_discard_does_not_modify_sentences() -> None:
     s = next(x for x in h.sentences if x.id == sid)
     assert s.text == original_text
     assert not s.edited
+
+
+def test_propose_fallback_when_ai_returns_same_text() -> None:
+    """AI가 고친 것 없이 그대로 돌려주면 fallback(화면이 다시 말하기·직접 고치기를 권함)."""
+    service = make_service(StubAi(voice_editor=None))
+    handover = _answer(service, _started(service))
+    original = handover.sentences[0]
+    same = [VoiceEditSentenceDraft(section=original.section.value, text=original.text)]
+    service = make_service(StubAi(voice_editor=StubVoiceEditor(result=same)))
+    handover = _answer(service, _started(service))
+    sid = handover.sentences[0].id
+
+    proposal = _propose(service, handover, sid)
+
+    assert proposal.fallback
+    assert proposal.after[0].text == handover.sentences[0].text
