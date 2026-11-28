@@ -941,3 +941,14 @@ def handover_follow_up_problems(
 def successor_answer_problems(answer: str, sentence_texts: Sequence[str]) -> list[str]:
     """후임자 답: 사실은 근거로 든 인수인계서 문장에만 있어야 한다."""
     return handover_fact_problems(answer, sentence_texts, "답", "근거 문장")
+
+
+def handover_question_problems(
+    prompt: str, anchor_excerpt: str = "", page_text: str = ""
+) -> list[str]:
+    """넘겨줘 질문: 숫자·인용 용어·부서명은 짚은 쪽 글자에 있어야 한다(원칙 3).
+
+    `anchor_excerpt`와 `page_text` 모두 없으면(앵커 없는 질문) 검사를 건너뛴다."""
+    if not anchor_excerpt and not page_text:
+        return []
+    return handover_fact_problems(prompt, (anchor_excerpt, page_text), "질문", "짚은 쪽 글자")

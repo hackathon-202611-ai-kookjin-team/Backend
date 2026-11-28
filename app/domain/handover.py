@@ -182,6 +182,10 @@ class InvalidHandoverError(DomainError):
     """인수인계를 만들거나 바꿀 수 없는 입력. 메시지는 사용자용 문장."""
 
 
+class MovedReadOnlyError(DomainError):
+    """발령 뒤(`moved` 단계)에 전임자가 쓰기를 시도했다(§8-2·§8-8)."""
+
+
 # ── 엔티티 ────────────────────────────────────────────────────────────────
 
 
@@ -285,6 +289,7 @@ class HandoverQuestion:
     anchor: QuestionAnchor | None = None
     turns: list[Turn] = field(default_factory=list)
     status: QuestionStatus = QuestionStatus.PENDING
+    reask_of: str | None = None  # 원래 문장 id (reask 질문일 때)
 
     @property
     def prompt(self) -> str:
@@ -353,6 +358,8 @@ class HandoverAnswer:
     client_attempt_id: str | None = None
     answered_at: datetime | None = None
     changes: DocumentChanges | None = None
+    masked: bool = False
+    pii_check: bool = False
 
 
 @dataclass(slots=True)
@@ -564,6 +571,63 @@ class Handover:
         )
 
     # ── 계획·시작 ──
+    def set_tasks(self, entries: list[tuple[str | None, str]]) -> None:
+        """업무 목록을 교체한다(setup 단계에서만). entries = [(id | None, name), ...]."""
+        if self.started_on is not None:
+            raise AlreadyStartedError("인터뷰를 시작한 뒤에는 업무를 고칠 수 없어요.")
+        if not entries:
+            raise NoTasksError("업무가 없어요.")
+        existing = {t.id: t for t in self.tasks}
+        result: list[HandoverTask] = []
+        for order, (task_id, raw_name) in enumerate(entries, start=1):
+            name = raw_name.strip()
+            if not 1 <= len(name) <= 50:
+                raise InvalidHandoverError("업무 이름은 1~50자로 써 주세요.")
+            if task_id is not None and task_id not in existing:
+                raise InvalidHandoverError(f"없는 업무 id예요: {task_id}")
+            if task_id is not None:
+                t = existing[task_id]
+                t.name = name
+                t.order = order
+                result.append(t)
+            else:
+                result.append(
+                    HandoverTask(
+                        id=self.new_id("t"),
+                        name=name,
+                        order=order,
+                        source=TaskSource.MANUAL,
+                    )
+                )
+        # 중복 이름 제거(뒤에 오는 것 제거)
+        seen: set[str] = set()
+        deduped: list[HandoverTask] = []
+        for t in result:
+            if t.name not in seen:
+                seen.add(t.name)
+                deduped.append(t)
+        for order, t in enumerate(deduped, start=1):
+            t.order = order
+        self.tasks = deduped
+
+    def skip(self, question_id: str, reason: str, today: date) -> HandoverQuestion:
+        """질문을 나중에(skipped) 또는 해당 없음(not_applicable)으로 처리한다."""
+        q = self.question(question_id)
+        if not q.is_open:
+            raise InvalidTransitionError("이미 끝난 질문이에요.")
+        if reason == "later":
+            q.status = QuestionStatus.SKIPPED
+            if self.phase(today) is not Phase.REVIEW:
+                next_day = today + timedelta(days=1)
+                q.scheduled_date = next_day
+                others = [x.order for x in self.questions if x.id != q.id]
+                q.order = (min(others) - 1) if others else 0
+        elif reason == "not_applicable":
+            q.status = QuestionStatus.NOT_APPLICABLE
+        else:
+            raise InvalidHandoverError(f"알 수 없는 이유예요: {reason}")
+        return q
+
     def change_plan(self, per_day: int, today: date) -> None:
         """하루 질문 수를 바꾼다. 내일 몫부터 다시 나눈다(오늘 몫은 그대로)."""
         if not MIN_PER_DAY <= per_day <= MAX_PER_DAY:
@@ -606,6 +670,7 @@ class Handover:
         if not overdue:
             return False
         pending = [q for q in self.queue() if q.is_open]
+        pending.sort(key=lambda q: q.status is not QuestionStatus.SKIPPED)
         done_today = sum(
             1
             for q in self.questions

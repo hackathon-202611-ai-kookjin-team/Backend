@@ -170,7 +170,12 @@ def test_demo_flow_from_seed_to_successor(client: TestClient) -> None:
         }
     ]
     assert "exceptions" not in task1["gaps"] and "schedule" in task1["gaps"]
-    assert document["approval_notes"] is None
+    notes = document["approval_notes"]
+    assert notes is not None
+    assert notes["gaps"] >= 1  # 적어도 "일정" 칸은 비어 있다
+    assert isinstance(notes["raw_sentences"], int)
+    assert isinstance(notes["pii_check_sentences"], int)
+    assert notes["audio_pii_notice"] is False  # 타자 답만 했으므로
 
     # 다음 날: 답하지 않은 3일차 질문이 4일차 맨 앞으로
     leftover = today["questions"][1]["id"]
@@ -465,6 +470,70 @@ def test_create_from_documents(client: TestClient) -> None:
     )
 
 
+def test_handover_moved_read_only(client: TestClient) -> None:
+    """발령일 뒤에는 전임자 답하기·고치기·승인이 409 MOVED_READ_ONLY, 후임자 묻기는 그대로."""
+    handover = seed(client)
+    hid, owner, successor = handover["id"], handover["owner_token"], handover["successor_token"]
+
+    # 빈 칸 허용하고 승인 → preview 단계
+    client.post(f"/api/handovers/{hid}/approve", json={"accept_gaps": True}, headers=auth(owner))
+    state = client.get(f"/api/handovers/{hid}", headers=auth(owner)).json()
+    assert state["phase"] == "preview"
+
+    # departure_date = 2026-12-13, 현재 2026-12-03 → 10번 넘기면 moved
+    for _ in range(10):
+        client.post(f"/api/handovers/{hid}/demo/next-day", headers=auth(owner))
+
+    state = client.get(f"/api/handovers/{hid}", headers=auth(owner)).json()
+    assert state["phase"] == "moved"
+
+    # 답하기 → 409 MOVED_READ_ONLY
+    today = client.get(f"/api/handovers/{hid}/today", headers=auth(owner)).json()
+    q = today["questions"][0]
+    error(
+        answer(client, (hid, owner), q["id"], f"{q['id']}-t1", "답입니다"),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 승인(다시 시도) → 409 MOVED_READ_ONLY
+    error(
+        client.post(f"/api/handovers/{hid}/approve", json={}, headers=auth(owner)),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 나중에(skip) → 409 MOVED_READ_ONLY
+    error(
+        client.post(
+            f"/api/handovers/{hid}/questions/{q['id']}/skip",
+            json={"reason": "later"},
+            headers=auth(owner),
+        ),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 계획 바꾸기(change_plan) → 409 MOVED_READ_ONLY
+    error(
+        client.put(
+            f"/api/handovers/{hid}/plan",
+            json={"questions_per_day": 3},
+            headers=auth(owner),
+        ),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 후임자 묻기 → 200 (승인됨, moved여도 후임자 경로는 열려 있다)
+    succ_resp = client.post(
+        f"/api/handovers/{hid}/successor/ask",
+        json={"question": "절차가 어떻게 되나요?"},
+        headers=auth(successor),
+    )
+    assert succ_resp.status_code == 200
+
+
 def test_seed_reset_replaces_only_the_seeded_handover(client: TestClient) -> None:
     first = seed(client)
     reset = client.post("/api/demo/handover-seed?reset=true")
@@ -474,3 +543,28 @@ def test_seed_reset_replaces_only_the_seeded_handover(client: TestClient) -> Non
         404,
         "HANDOVER_NOT_FOUND",
     )
+
+
+def test_handover_approval_notes_in_document(client: TestClient) -> None:
+    """approval_notes 필드: gaps 합계·raw·pii_check 문장 수·녹음 여부."""
+    handover = seed(client)
+    hid, owner = handover["id"], handover["owner_token"]
+
+    # 답하기 전: 빈 칸만 있고 문장 없음
+    doc = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    notes = doc["approval_notes"]
+    assert notes is not None
+    assert notes["gaps"] >= 1
+    assert notes["raw_sentences"] == 0
+    assert notes["pii_check_sentences"] == 0
+    assert notes["audio_pii_notice"] is False
+
+    # 타자 답 하나 → 문장 추가, 오디오 없으므로 audio_pii_notice 여전히 False
+    today = client.get(f"/api/handovers/{hid}/today", headers=auth(owner)).json()
+    live = today["questions"][0]
+    answer(client, (hid, owner), live["id"], f"{live['id']}-t1", LIVE_ANSWER)
+    doc2 = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    notes2 = doc2["approval_notes"]
+    assert notes2["audio_pii_notice"] is False
+    # 문장이 생겼으니 gaps는 줄었거나 같다
+    assert notes2["gaps"] <= notes["gaps"]

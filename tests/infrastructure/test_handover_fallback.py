@@ -430,3 +430,68 @@ async def test_successor_bad_grounding_retries_then_falls_back() -> None:
     wrapper = FallbackSuccessorAnswerer(live, fallback, timeout_sec=1.0, validate=strict_validate)
     await wrapper.answer("질문", _doc_sentences())
     assert fallback.calls == 1 and len(stub.calls) == 2
+
+
+# ── 질문 근거 검사 ──────────────────────────────────────────────────────────
+
+
+def _doc_with_page(page_text: str) -> HandoverDocument:
+    return HandoverDocument(id="doc1", kind=DocumentKind.DUTY_TABLE, page_texts=[page_text])
+
+
+async def test_questions_validate_passes_keeps_question() -> None:
+    """앵커 쪽 글자에 사실이 있으면 질문이 그대로 남는다."""
+    page_text = "접수 후 3일 이내 소관 부서로 이관한다."
+    stub = StubClaude(
+        {
+            "questions": [
+                {
+                    "kind": "exception",
+                    "prompt": "3일 이내에 처리 못 한 경우는요?",
+                    "anchor": {"document_id": "doc1", "page": 1, "excerpt": page_text},
+                }
+            ]
+        }
+    )
+    wrapper = FallbackQuestionWriter(
+        ClaudeQuestionWriter(stub, model="m"),  # type: ignore[arg-type]
+        FakeQuestions(),
+        timeout_sec=1,
+        validate=lambda prompt, excerpt, page: [],  # 항상 통과
+    )
+    drafts = await wrapper.write(TASKS, [_doc_with_page(page_text)])
+    exception_drafts = [d for d in drafts if d.kind == QuestionKind.EXCEPTION and d.task_id == "t1"]
+    assert exception_drafts[0].prompt == "3일 이내에 처리 못 한 경우는요?"
+
+
+async def test_questions_validate_fails_replaced_by_fallback() -> None:
+    """근거 검사에 걸린 질문은 버려지고 빠진 자리를 대역이 채운다."""
+    page_text = "접수 후 3일 이내 소관 부서로 이관한다."
+    stub = StubClaude(
+        {
+            "questions": [
+                {
+                    "kind": "exception",
+                    "prompt": "99일 이내에 처리 못 한 경우는요?",  # 99일은 쪽 글자에 없다
+                    "anchor": {"document_id": "doc1", "page": 1, "excerpt": page_text},
+                }
+            ]
+        }
+    )
+
+    def _validate(prompt: str, excerpt: str, page_text: str) -> list[str]:
+        if "99" in prompt and "99" not in page_text:
+            return ["질문의 숫자 '99'이(가) 짚은 쪽 글자에 없습니다"]
+        return []
+
+    wrapper = FallbackQuestionWriter(
+        ClaudeQuestionWriter(stub, model="m"),  # type: ignore[arg-type]
+        FakeQuestions(),
+        timeout_sec=1,
+        validate=_validate,
+    )
+    drafts = await wrapper.write(TASKS, [_doc_with_page(page_text)])
+    exception_t1 = [d for d in drafts if d.kind == QuestionKind.EXCEPTION and d.task_id == "t1"]
+    # 대역 질문으로 채워진다
+    assert exception_t1[0].prompt.startswith("대역")
+    assert len(drafts) == 10  # 모든 (업무, 유형) 자리가 채워져 있다

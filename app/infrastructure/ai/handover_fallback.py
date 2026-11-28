@@ -44,6 +44,8 @@ FollowUpValidator = Callable[[str, str, str, Sequence[str]], list[str]]
 """꼬리질문 근거 검사 `(prompt, quote, last_answer, context_texts) -> 문제 목록`(`app/domain/grounding.py`)."""
 SentenceValidator = Callable[[str, Sequence[str], Sequence[str]], list[str]]
 """정리 문장 하나의 근거 검사 `(text, basis_texts, document_texts) -> 문제 목록`(`app/domain/grounding.py`)."""
+QuestionValidator = Callable[[str, str, str], list[str]]
+"""질문 근거 검사 `(prompt, anchor_excerpt, page_text) -> 문제 목록`(`app/domain/grounding.py`)."""
 
 MIN_CALL_SEC = 0.5  # 다시 만들 때 남은 시간이 이보다 적어도 이만큼은 준다(바깥 시간 제한이 끊는다)
 
@@ -102,7 +104,8 @@ class FallbackQuestionWriter:
     """`HandoverQuestionWriter`: 실제 구현의 질문을 쓰고, 빠진 (업무, 유형) 자리만 대역 질문으로 채운다.
 
     실제 구현이 시간 초과·실패·빈 결과면 전부 대역(대역의 day도 그대로). 섞을 때는 day를 지워 유스케이스가
-    날짜를 나누게 한다. 순서는 업무 중요도 → 유형(예외·사람·일정·실수·실무)."""
+    날짜를 나누게 한다. 순서는 업무 중요도 → 유형(예외·사람·일정·실수·실무).
+    `validate`가 있으면 질문마다 근거 검사를 하고, 걸린 질문은 버려 "빠진 자리" 로직이 대역으로 채운다."""
 
     def __init__(
         self,
@@ -110,10 +113,25 @@ class FallbackQuestionWriter:
         fallback: HandoverQuestionWriter,
         *,
         timeout_sec: float,
+        validate: QuestionValidator | None = None,
     ) -> None:
         self._live = live
         self._fallback = fallback
         self._timeout = timeout_sec
+        self._validate = validate
+
+    def _page_text(
+        self, draft: HandoverQuestionDraft, documents: Sequence[HandoverDocument]
+    ) -> str:
+        if draft.anchor is None:
+            return ""
+        doc = next((d for d in documents if d.id == draft.anchor.document_id), None)
+        if doc is None:
+            return ""
+        idx = draft.anchor.page - 1
+        if 0 <= idx < len(doc.page_texts):
+            return doc.page_texts[idx]
+        return ""
 
     async def write(
         self, tasks: Sequence[HandoverTask], documents: Sequence[HandoverDocument]
@@ -126,6 +144,17 @@ class FallbackQuestionWriter:
         if not drafts:
             return await self._fallback.write(tasks, documents)
         drafts = [replace(d, day=None) for d in drafts]
+        if self._validate is not None:
+            passed = []
+            for d in drafts:
+                excerpt = d.anchor.excerpt if d.anchor else ""
+                page_text = self._page_text(d, documents)
+                problems = self._validate(d.prompt, excerpt, page_text)
+                if problems:
+                    logger.info("넘겨줘 질문 근거 검사에 걸려 버림: %s", problems)
+                else:
+                    passed.append(d)
+            drafts = passed
         have = {(d.task_id, d.kind) for d in drafts}
         missing = {(t.id, k) for t in tasks for k in INTERVIEW_KINDS} - have
         if missing:
