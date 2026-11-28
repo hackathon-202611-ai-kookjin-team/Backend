@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -43,11 +44,18 @@ def error(response: Any, status: int, code: str) -> None:
     assert response.json()["code"] == code
 
 
-def create_handover(client: TestClient) -> tuple[str, str]:
+def create_handover(
+    client: TestClient, names: list[str] | None = None
+) -> tuple[str, str]:
     """새 인수인계를 만들고 (handover_id, owner_token)을 돌려준다."""
     res = client.post(
         "/api/handovers",
-        json={"title": "테스트 인수인계", "owner_name": "홍길동"},
+        data={
+            "title": "테스트 인수인계",
+            "owner_name": "홍길동",
+            "departure_date": "2026-12-28",
+            "task_names": json.dumps(names or ["가", "나", "다"], ensure_ascii=False),
+        },
     )
     assert res.status_code == 201, res.text
     body = res.json()
