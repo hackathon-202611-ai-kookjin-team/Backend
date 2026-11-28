@@ -1572,11 +1572,11 @@ Accept-Ranges: bytes
         { "id": "q7-t1", "kind": "main",
           "prompt": "지침에는 '3일 이내 소관 부서로 이관한다'고 돼 있는데, 어느 부서로 보낼지 애매했던 민원이 있었나요?",
           "quote": null, "status": "answered", "transcript": "보통은 건축과로 보내요…",
-          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t1/speech" },
+          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t1/speech?v=3f9a0c51e2" },
         { "id": "q7-t2", "kind": "follow_up",
           "prompt": "'보통은'이라고 하셨는데, 건축과로 보내지 않은 때는 어떤 경우였나요?",
           "quote": "보통은", "status": "pending", "transcript": null,
-          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t2/speech" }
+          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t2/speech?v=b07d4e18a6" }
       ]
     }
   ]
@@ -1587,6 +1587,7 @@ Accept-Ranges: bytes
 - `status`: `pending | answered | skipped`(나중에, 다음 날로 미룸) `| not_applicable`.
 - `anchor`는 §4의 `region` 모양에 `document_id`를 더한 것. 문서 없이 시작한 업무와 `successor` 질문은 `null`.
 - `turns[].quote`: 꼬리질문이 인용한 직전 답의 표현. 서버가 직전 전사본에 그대로 있는지 확인한 것만 나간다.
+- `turns[].speech_url`: 그 턴을 읽어 주는 소리(아래 "질문 읽어 주기"). 늘 실려 오고, 주소를 직접 조립하지 말고 이 값을 그대로 쓴다(`?v=`는 문장의 지문 — 문장이 바뀌면 주소가 바뀐다). 음성 합성이 꺼져 있으면 그 주소가 404다.
 - 오늘 몫을 다 끝내면 `questions`는 오늘 답한 것만 담고 `done == total`.
 
 #### `POST /api/handovers/{id}/questions/{qid}/turns/{turn_id}/answer` — 답하기
@@ -1618,6 +1619,13 @@ Accept-Ranges: bytes
 - `transcript`는 개인정보를 가린 뒤의 글이다(§8-0). 가린 것이 있으면 `masked: true`, 이름으로 보이는 말이 있으면 `pii_check: true`.
 - 답이 기록되면 그 업무 항목만 다시 정리한다(전체를 다시 쓰지 않음). `document_changes.dropped`는 근거 검사에서 버린 AI 문장 수(다시 만든 것 포함, 발표용 측정치), `raw`는 다시 만들어도 떨어져 원문으로 넣은 문장 수.
 - 정리가 늦으면 `document_changes: null`로 먼저 답하고, 인수인계서 조회에 나중에 반영된다.
+- **녹음 답의 글자는 서버 음성 인식이 기준이다**(`GET /api/health`의 `ai.transcriber: "live"`일 때, §4와 같다). 응답의 `transcript`가 서버가 들은 말이고 화면은 이것을 보여 준다(브라우저 받아쓰기와 다를 수 있다). 받아쓸 때 그 업무 이름과 질문이 짚은 문장의 낱말을 용어 힌트(`keywords`)로 준다.
+  - 서버 인식이 실패하거나 `SEOLMYEONG_STT_TIMEOUT_SEC`(8초)를 넘기면: `device_transcript`가 있으면 그것으로 이어 가고(200), 없으면 503 `TRANSCRIPTION_FAILED`(답이 기록되지 않는다 — 같은 녹음을 다시 보낸다).
+  - 침묵·소음·알아들을 수 없는 녹음은 지어내지 않고 422 `EMPTY_ANSWER`다(`device_transcript`가 있어도 — 브라우저가 주운 소리가 읽어 준 질문일 수 있다).
+  - 서버에 음성 인식이 없으면(`ai.transcriber: "fake"`) `device_transcript`가 유일한 글자다: 빠지면 503 `TRANSCRIPTION_FAILED`, 비어 있으면 422 `EMPTY_ANSWER`.
+  - 받은 녹음은 답이 기록될 때 함께 보관된다(§8-5 녹음 듣기). 근거의 녹음 위치(`start_ms`·`end_ms`)는 지금은 녹음 전체(0 ~ 녹음 길이)다.
+  - 같은 `client_attempt_id` 재전송은 음성 인식을 다시 부르지 않고 그때의 결과를 그대로 준다.
+- 타자 답(`transcript`)이 함께 오면 타자 답이 먼저다.
 - 오류는 §2와 같다: 침묵 422 `EMPTY_ANSWER`, 인식 실패 503 `TRANSCRIPTION_FAILED`, 처리 중 재전송 409 `ANSWER_IN_PROGRESS`.
 
 #### `POST /api/handovers/{id}/questions/{qid}/skip` → 질문 — 나중에 · 해당 없음
@@ -1638,7 +1646,14 @@ Accept-Ranges: bytes
 
 #### 질문 읽어 주기 — `GET /api/handovers/{id}/questions/{qid}/turns/{turn_id}/speech`
 
-§4와 같다(`audio/mpeg`, `X-Speech-Duration-Ms`). 없으면 404 `SPEECH_NOT_AVAILABLE`, 화면은 글로 진행한다.
+전임자 토큰. §4와 같다: 응답은 `audio/mpeg`(MP3) 바이트, 헤더 `X-Speech-Duration-Ms`(길이), `Cache-Control: private, max-age=86400`. 주소는 `turns[].speech_url`을 그대로 쓴다(`<audio>`라 `?token=`을 붙인다).
+
+- **읽는 말은 그 턴의 `prompt` 그대로다**(낱말을 더하지 않는다). 같은 문장은 한 번만 만들어 두고 다시 쓴다(설명해봐와 같은 보관소). 꼬리질문은 만들어지는 순간, 오늘 몫 질문은 인터뷰를 시작할 때 뒤에서 미리 만들기 시작한다.
+- **404 `SPEECH_NOT_AVAILABLE`**(화면은 소리 없이 글로 진행한다):
+  - 음성 합성이 꺼져 있다(`GET /api/health`의 `ai.speech: "off"` — OpenAI 키가 없거나 `SEOLMYEONG_TTS_ENABLED=false`).
+  - 합성 실패·시간 초과(10초). 실패한 문장은 30초 동안 다시 만들지 않는다.
+  - 아직 차례가 오지 않은 질문(`scheduled_date`가 오늘 뒤이거나 아직 배정되지 않음). 오늘과 지난날 질문은 들을 수 있다.
+- 없는 질문은 404 `QUESTION_NOT_FOUND`, 없는 턴은 404 `TURN_NOT_FOUND`.
 
 ### 8-5. 자라는 인수인계서
 
