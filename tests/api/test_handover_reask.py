@@ -71,6 +71,7 @@ def answer(
     client: TestClient,
     hid: str,
     token: str,
+    *,
     qid: str,
     turn_id: str,
     text: str,
@@ -145,26 +146,25 @@ def test_reask_same_sentence_twice_returns_same_question(client: TestClient) -> 
     assert res1.json()["id"] == res2.json()["id"]
 
 
+def _all_sentences(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return [s for task in doc["tasks"] for segs in task["sections"].values() for s in segs]
+
+
 def test_reask_answer_updates_original_sentence(client: TestClient) -> None:
     """reask 질문에 답하면 원래 문장 id의 text가 바뀌고 basis가 추가된다. 새 문장은 없다."""
     handover = seed(client)
     hid, token = handover["id"], handover["owner_token"]
 
-    # LIVE_SENTENCE가 있을 경우 사용 (시드가 3일차라 이미 있음)
+    # LIVE_SENTENCE(people 칸)를 사용해 reask 질문이 다른 칸에 들어가는 경우도 커버
     sentence = get_sentence_by_text(client, hid, token, LIVE_SENTENCE)
-    if sentence is None:
-        # 없으면 첫 번째 문장 사용
-        doc = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
-        for task in doc["tasks"]:
-            for sentences in task["sections"].values():
-                if sentences:
-                    sentence = sentences[0]
-                    break
-            if sentence:
-                break
-    assert sentence is not None
+    assert sentence is not None, "시드에 LIVE_SENTENCE가 없어요"
+
     orig_id = sentence["id"]
+    orig_text = sentence["text"]
     orig_basis_count = len(sentence["basis"])
+
+    doc_before = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
+    sentence_count_before = len(_all_sentences(doc_before))
 
     res = reask(client, hid, token, orig_id)
     assert res.status_code == 201, res.text
@@ -172,19 +172,23 @@ def test_reask_answer_updates_original_sentence(client: TestClient) -> None:
 
     # 답하기
     turn_id = q["turns"][0]["id"]
-    ans = answer(client, hid, token, q["id"], turn_id, "건설과 도로관리팀으로 넘겨요.")
+    ans = answer(client, hid, token, qid=q["id"], turn_id=turn_id, text="건설과 도로관리팀으로 넘겨요.")
     assert ans.status_code == 200, ans.text
 
-    # 문서에서 orig_id가 여전히 있어야 한다
     doc2 = client.get(f"/api/handovers/{hid}/document", headers=auth(token)).json()
-    revised = None
-    for task in doc2["tasks"]:
-        for sentences in task["sections"].values():
-            for s in sentences:
-                if s["id"] == orig_id:
-                    revised = s
-                    break
+    sentences_after = _all_sentences(doc2)
+
+    # 원래 문장 id가 여전히 있어야 한다
+    revised = next((s for s in sentences_after if s["id"] == orig_id), None)
     assert revised is not None, "원래 문장 id가 사라졌어요"
+
+    # text가 바뀌고, basis가 추가되고, edited는 False
+    assert revised["text"] != orig_text, "text가 그대로예요 — _revise_original_sentence가 작동하지 않아요"
+    assert len(revised["basis"]) == orig_basis_count + 1, "basis가 추가되지 않았어요"
+    assert revised.get("edited") is False, "AI 재정리는 edited=False여야 해요"
+
+    # 새 문장이 생기지 않았어야 한다 (원래 문장을 고쳤지 추가한 게 아님)
+    assert len(sentences_after) == sentence_count_before, "새 문장이 추가됐어요"
 
 
 def test_reask_fallback_prompt_uses_template(client: TestClient) -> None:

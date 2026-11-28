@@ -1040,8 +1040,8 @@ def _revise_original_sentence(
 ) -> None:
     """reask 질문 답 후 원래 문장(reask_of)을 새 정리 결과로 갱신한다.
 
-    새 문장이 한 개 이상 만들어졌고 원래 문장과 같은 칸(section)인 것이 있으면,
-    그 첫 번째 문장으로 원래 문장의 text·basis를 덮어쓰고 새 문장은 제거한다.
+    새 문장 중 첫 번째로 원래 문장의 text·raw·masked·pii_check를 갱신하고
+    basis는 기존 근거에 새 근거를 더한다. 새 문장은 제거한다.
     근거 검사를 통과한 문장만 changes.added에 들어 있으므로 별도 검사는 불필요.
     """
     if not changes.added or question.reask_of is None:
@@ -1049,15 +1049,20 @@ def _revise_original_sentence(
     orig = next((s for s in handover.sentences if s.id == question.reask_of), None)
     if orig is None:
         return
-    # 같은 칸의 새 문장 중 첫 번째로 갱신
+    # 칸에 무관하게 이번 답으로 새로 생긴 문장 중 첫 번째로 갱신
     new_sentence = next(
-        (s for s in handover.sentences if s.id in changes.added and s.section == orig.section),
+        (s for s in handover.sentences if s.id in changes.added),
         None,
     )
     if new_sentence is None:
         return
-    orig.edit(new_sentence.text, approved=handover.approved)
-    orig.basis = new_sentence.basis
+    orig.text = new_sentence.text
+    orig.raw = new_sentence.raw
+    orig.masked = new_sentence.masked
+    orig.pii_check = new_sentence.pii_check
+    orig.basis = [*orig.basis, *new_sentence.basis]
+    if handover.approved:
+        orig.changed_after_approval = True
     # 새 문장은 제거
     handover.sentences = [s for s in handover.sentences if s.id != new_sentence.id]
     changes.added = [sid for sid in changes.added if sid != new_sentence.id]
