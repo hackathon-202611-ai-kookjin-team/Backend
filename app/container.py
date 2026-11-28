@@ -131,6 +131,7 @@ from app.infrastructure.file_stores import (
     FileAudioStore,
     FileCourseNotesRepository,
     FileFrameStore,
+    FileHandoverRepository,
     FileObservationLog,
     FilePageImageStore,
     FilePairingStore,
@@ -531,12 +532,13 @@ def build_handover(
     settings: Settings | None = None,
     ledger: UsageLedger | None = None,
     *,
+    data_dir: Path | None = None,
     pages: DocumentPages | None = None,
     transcriber: AnswerTranscriber | None = None,
     voice: QuestionVoice | None = None,
     stt_timeout_sec: float = 8.0,
 ) -> HandoverService:
-    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). `settings`에 Anthropic 키가 있으면 실제 Claude.
+    """넘겨줘 서비스. `data_dir`가 있으면 디스크 저장소, 없으면 메모리 저장소를 쓴다.
 
     `pages`(문서 → 쪽 그림)를 주지 않으면 메모리 쪽 그림 보관소 + 기본 LibreOffice 변환기를 쓴다.
 
@@ -545,8 +547,9 @@ def build_handover(
     demo = HandoverDemoLoader(demo_dir)
     if pages is None:
         pages = PdfDocumentPages(InMemoryPageImageStore(), OfficeConverter())
+    repository = FileHandoverRepository(data_dir) if data_dir is not None else InMemoryHandoverRepository()
     return HandoverService(
-        repository=InMemoryHandoverRepository(),
+        repository=repository,
         ai=_live_handover_ai(settings, scripted_handover_ai(demo), ledger),
         demo=demo,
         clock=clock or SystemClock(),
@@ -821,6 +824,7 @@ def build_container(settings: Settings) -> Container:
             clock,
             settings=settings,
             ledger=ledger,
+            data_dir=Path(settings.data_dir) if settings.store == "file" else None,
             pages=PdfDocumentPages(
                 page_images,
                 OfficeConverter(

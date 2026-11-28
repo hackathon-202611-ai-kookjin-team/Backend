@@ -28,11 +28,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.application.handover_ports import StoredFile
 from app.application.ports import AudioClip, SpeechClip
 from app.application.use_cases.session_start import PendingStart, PendingStatus
 from app.domain.assignment import Assignment
 from app.domain.course_notes import CourseNotes, course_key
 from app.domain.exam import DeviceBinding, Frame, Observation, PairToken
+from app.domain.handover import Handover
 from app.domain.profile import ProfessorProfile
 from app.domain.session import Session
 from app.infrastructure.exam_stores import (
@@ -40,6 +42,7 @@ from app.infrastructure.exam_stores import (
     InMemoryObservationLog,
     InMemoryPairingStore,
 )
+from app.infrastructure.handover_store import InMemoryHandoverRepository
 from app.infrastructure.page_images import InMemoryPageImageStore
 from app.infrastructure.persistence import (
     InMemoryAssignmentRepository,
@@ -439,3 +442,49 @@ class FileCourseNotesRepository(InMemoryCourseNotesRepository):
     def save(self, notes: CourseNotes) -> None:
         super().save(notes)
         self._files.write(course_key(notes.course), self.get(notes.course))
+
+
+class FileHandoverRepository(InMemoryHandoverRepository):
+    """서버를 다시 켜도 인수인계가 이어지는 파일 저장소.
+
+    인수인계 하나 = 파일 하나(PickleFolder). 문서·녹음 바이트는 별도 폴더에 키마다 파일 하나.
+    """
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self._folder = PickleFolder(root / "handovers")
+        self._blobs = PickleFolder(root / "handover_files")
+        for _, handover in self._folder.load():
+            if isinstance(handover, Handover):
+                with self._lock:
+                    self._handovers[handover.id] = handover
+        for key, blob in self._blobs.load():
+            if isinstance(blob, StoredFile):
+                with self._lock:
+                    self._files[key] = blob
+
+    def add(self, handover: Handover) -> None:
+        super().add(handover)
+        self._flush(handover.id)
+
+    def save(self, handover: Handover) -> None:
+        super().save(handover)
+        self._flush(handover.id)
+
+    def remove(self, handover_id: str) -> None:
+        super().remove(handover_id)
+        self._folder.delete(handover_id)
+        prefix = f"{handover_id}/"
+        for key in list(self._files):
+            if key.startswith(prefix):
+                self._blobs.delete(key)
+
+    def put_file(self, key: str, file: StoredFile) -> None:
+        super().put_file(key, file)
+        self._blobs.write(key, file)
+
+    def _flush(self, handover_id: str) -> None:
+        with self._lock:
+            stored = self._handovers.get(handover_id)
+        if stored is not None:
+            self._folder.write(handover_id, stored)
