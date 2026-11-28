@@ -82,6 +82,7 @@ from app.domain.grounding import (
     handover_question_problems,
     handover_sentence_problems,
     successor_answer_problems,
+    voice_edit_problems,
 )
 from app.domain.session import AnswerHandling, SessionMode
 from app.infrastructure.ai.claude_client import ClaudeJsonClient
@@ -542,6 +543,7 @@ def _live_handover_ai(
             ClaudeVoiceEditor(claude, model=settings.handover_voice_edit_model),
             ScriptedVoiceEditor(),
             timeout_sec=settings.handover_voice_edit_timeout,
+            validate=voice_edit_problems,  # 근거 검사: 걸리면 한 번 다시, 또 걸리면 대역(ScriptedVoiceEditor)
         ),
     )
 

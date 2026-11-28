@@ -422,6 +422,7 @@ class VoiceEditProposal:
     audio_id: str | None = None  # 저장된 녹음 id
     created_at: datetime | None = None
     applied: bool = False
+    client_attempt_id: str | None = None  # 중복 제안 방지(기본값 있어야 옛 파일 호환)
 
 
 class ProposalNotFoundError(DomainError):

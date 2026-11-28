@@ -48,6 +48,7 @@ from app.domain.handover import (
     is_none_answer,
     section_for,
 )
+from app.infrastructure.ai.handover_fallback import ScriptedVoiceEditor
 
 logger = logging.getLogger(__name__)
 
@@ -449,4 +450,5 @@ def scripted_handover_ai(demo: HandoverDemoSource) -> HandoverAi:
         follow_up=ScriptedInterviewFollowUp(demo),
         summarizer=ScriptedHandoverSummarizer(demo),
         successor=ScriptedSuccessorAnswerer(demo),
+        voice_editor=ScriptedVoiceEditor(),
     )

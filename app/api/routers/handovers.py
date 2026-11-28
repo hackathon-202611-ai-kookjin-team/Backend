@@ -570,6 +570,15 @@ async def get_answer_audio(
     return Response(content=clip.content, media_type=clip.content_type)
 
 
+@router.get("/handovers/{handover_id}/voice-edit-audio/{audio_id}")
+async def get_voice_edit_audio(
+    handover_id: str, audio_id: str, request: Request, container: ContainerDep
+) -> Response:
+    """말로 고치기 녹음 듣기. 전임자·후임자(승인 뒤) 토큰 모두."""
+    clip = container.handover.voice_edit_audio(handover_id, _token(request), audio_id)
+    return Response(content=clip.content, media_type=clip.content_type)
+
+
 @router.post("/handovers/{handover_id}/approve", response_model=s.HandoverOut)
 async def approve_handover(
     handover_id: str, request: Request, container: ContainerDep, body: s.ApproveIn | None = None

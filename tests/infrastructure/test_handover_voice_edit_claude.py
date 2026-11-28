@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
+from app.domain.grounding import voice_edit_problems
 from app.domain.handover import HandoverSentence, Section, SentenceBasis
 from app.infrastructure.ai.claude_handover import ClaudeVoiceEditor
+from app.infrastructure.ai.handover_fallback import FallbackVoiceEditor, ScriptedVoiceEditor
 
 
 class StubClaude:
@@ -21,7 +25,9 @@ class StubClaude:
         return response
 
 
-def _sentence(sid: str = "s1", text: str = "원래 문장입니다.", section: Section = Section.PROCEDURE) -> HandoverSentence:
+def _sentence(
+    sid: str = "s1", text: str = "원래 문장입니다.", section: Section = Section.PROCEDURE
+) -> HandoverSentence:
     return HandoverSentence(
         id=sid,
         task_id="t1",
@@ -53,16 +59,13 @@ async def test_rewrite_raises_on_exception() -> None:
     stub = StubClaude(RuntimeError("API 오류"))
     editor = ClaudeVoiceEditor(stub, model="m")  # type: ignore[arg-type]
 
-    try:
+    with pytest.raises(RuntimeError):
         await editor.rewrite(
             task_name="민원 처리",
             sentences=[_sentence()],
             answer_transcripts=["고쳐 주세요"],
             instruction="고쳐 주세요",
         )
-        assert False, "예외가 발생해야 합니다"
-    except RuntimeError:
-        pass
 
 
 async def test_rewrite_falls_back_on_invalid_section() -> None:
@@ -108,3 +111,36 @@ async def test_rewrite_uses_model_param() -> None:
     )
 
     assert stub.calls[0]["model"] == "claude-haiku-5-5"
+
+
+async def test_fallback_voice_editor_grounding_fail_falls_back_to_scripted() -> None:
+    """문서에 없는 숫자가 든 AI 결과 → 근거 검사 실패 → 다시 시도 → ScriptedVoiceEditor 대역.
+
+    AI가 두 번 모두 근거 없는 숫자 42를 포함하면: Claude를 2번 호출하고, 최종 결과에 42가 없어야 한다.
+    """
+    bad_result = {"after": [{"section": "procedure", "text": "소관부서 42번으로 이관한다."}]}
+    stub = StubClaude(bad_result, bad_result)
+    claude_editor = ClaudeVoiceEditor(stub, model="m")  # type: ignore[arg-type]
+    fallback = FallbackVoiceEditor(
+        claude_editor,
+        ScriptedVoiceEditor(),
+        timeout_sec=10.0,
+        validate=voice_edit_problems,
+    )
+
+    sentence = _sentence(text="소관부서로 이관한다.")
+    instruction = "소관이 아니라 관할로 바꿔"
+    result = await fallback.rewrite(
+        task_name="민원 처리",
+        sentences=[sentence],
+        answer_transcripts=[instruction],
+        instruction=instruction,
+    )
+
+    # Claude는 2번 호출됐어야 한다(1번 실패 → 재시도 → 또 실패 → ScriptedVoiceEditor)
+    assert len(stub.calls) == 2
+
+    # 최종 결과에 AI의 근거 없는 숫자 "42"가 없어야 한다
+    if result is not None:
+        for draft in result:
+            assert "42" not in draft.text, "AI의 근거 없는 숫자가 최종 결과에 포함되면 안 된다"

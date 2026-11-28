@@ -6,9 +6,9 @@ AI 포트는 스텁으로 교체한다(네트워크 없음).
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
-from datetime import date
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
 
 import pytest
 
@@ -18,10 +18,8 @@ from app.application.handover_ports import (
     HandoverDemoPack,
     HandoverFollowUpDraft,
     HandoverQuestionDraft,
-    HandoverRepository,
     InterviewRequest,
     SentenceDraft,
-    StoredFile,
     SuccessorReply,
     UploadedDocument,
 )
@@ -36,8 +34,8 @@ from app.domain.handover import (
     Handover,
     HandoverDocument,
     HandoverTask,
-    ProposalStaleError,
     ProposalNotFoundError,
+    ProposalStaleError,
     QuestionKind,
     Section,
     VoiceEditSentenceDraft,
@@ -45,7 +43,6 @@ from app.domain.handover import (
 from app.infrastructure.handover_store import InMemoryHandoverRepository
 from app.infrastructure.system import RandomIdGenerator, SecureTokenGenerator
 from tests.handover_fixture import HandoverClock
-
 
 INSTRUCTION = "절차를 더 명확하게 고쳐 주세요"
 
@@ -90,9 +87,7 @@ class StubAi:
     async def ask(self, request: InterviewRequest) -> None:
         return None
 
-    async def answer(
-        self, question: str, sentences: object
-    ) -> SuccessorReply | None:
+    async def answer(self, question: str, sentences: object) -> SuccessorReply | None:
         return None
 
 
@@ -257,7 +252,9 @@ def test_propose_raises_on_too_many_sentence_ids() -> None:
 
 def test_propose_stores_proposal_in_handover() -> None:
     repo = InMemoryHandoverRepository()
-    stub = StubAi(voice_editor=StubVoiceEditor(result=[VoiceEditSentenceDraft("procedure", "고침")]))
+    stub = StubAi(
+        voice_editor=StubVoiceEditor(result=[VoiceEditSentenceDraft("procedure", "고침")])
+    )
     service = make_service(stub, repository=repo)
     handover = _answer(service, _started(service))
     sid = handover.sentences[0].id
@@ -290,7 +287,9 @@ def test_apply_updates_first_selected_sentence() -> None:
 
 def test_apply_sets_original_text() -> None:
     original_text = None
-    stub = StubAi(voice_editor=StubVoiceEditor(result=[VoiceEditSentenceDraft("procedure", "고침")]))
+    stub = StubAi(
+        voice_editor=StubVoiceEditor(result=[VoiceEditSentenceDraft("procedure", "고침")])
+    )
     service = make_service(stub)
     handover = _answer(service, _started(service))
     original_text = handover.sentences[0].text
@@ -299,8 +298,6 @@ def test_apply_sets_original_text() -> None:
 
     asyncio.run(service.apply_voice_edit(handover.id, handover.owner_token, proposal.id))
 
-    saved = InMemoryHandoverRepository()
-    service2 = make_service(stub, repository=saved)
     # 직접 handover에서 확인
     repo = service._repo  # type: ignore[attr-defined]
     h = repo.get(handover.id)

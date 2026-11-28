@@ -711,6 +711,17 @@ class HandoverService:
             raise AudioNotFoundError(f"답 {answer_id}의 녹음 파일이 없습니다")
         return clip
 
+    def voice_edit_audio(self, handover_id: str, token: str | None, audio_id: str) -> StoredFile:
+        """말로 고치기 녹음 듣기: 전임자는 언제나, 후임자는 승인 뒤."""
+        handover, role = self._role(handover_id, token)
+        if role is Role.SUCCESSOR and not handover.approved:
+            raise NotApprovedYetError("아직 전임자가 확인 중이에요")
+        audio_key = f"{handover_id}/voice-edit-audio/{audio_id}"
+        clip = self._repo.get_file(audio_key)
+        if clip is None:
+            raise AudioNotFoundError(f"말로 고치기 녹음 {audio_id}이(가) 없습니다")
+        return clip
+
     # ── 말로 고치기 ──
     async def propose_voice_edit(self, cmd: VoiceEditCommand) -> VoiceEditProposal:
         """말로 고치기 제안을 만든다. 문서는 아직 바뀌지 않는다."""
@@ -723,7 +734,7 @@ class HandoverService:
                     (
                         p
                         for p in handover.voice_edit_proposals
-                        if p.task_id == cmd.client_attempt_id
+                        if p.client_attempt_id == cmd.client_attempt_id
                     ),
                     None,
                 )
@@ -742,8 +753,9 @@ class HandoverService:
                 raise InvalidHandoverError("받아쓴 내용이 없어요. 다시 말해 주세요.")
 
             audio_id = await self._store_voice_edit_audio(handover, cmd.audio)
+            answer_transcripts = _basis_answer_transcripts(handover, sentences)
             after_drafts, fallback = await self._rewrite_sentences(
-                sentences, task_name, instruction
+                sentences, task_name, instruction, answer_transcripts
             )
 
             proposal = VoiceEditProposal(
@@ -767,6 +779,7 @@ class HandoverService:
                 fallback=fallback,
                 audio_id=audio_id,
                 created_at=self._clock.now(),
+                client_attempt_id=cmd.client_attempt_id,
             )
             handover.voice_edit_proposals.append(proposal)
             self._repo.save(handover)
@@ -787,16 +800,18 @@ class HandoverService:
         sentences: list[HandoverSentence],
         task_name: str,
         instruction: str,
+        answer_transcripts: list[str] | None = None,
     ) -> tuple[list[VoiceEditSentenceDraft], bool]:
         """AI로 문장을 고친다. 실패하거나 없으면 원래 문장 그대로(fallback=True)."""
         orig = [VoiceEditSentenceDraft(section=s.section.value, text=s.text) for s in sentences]
         if self._ai.voice_editor is None:
             return orig, True
+        transcripts = [instruction, *(answer_transcripts or [])]
         try:
             result = await self._ai.voice_editor.rewrite(
                 task_name=task_name,
                 sentences=sentences,
-                answer_transcripts=[instruction],
+                answer_transcripts=transcripts,
                 instruction=instruction,
             )
         except Exception as exc:
@@ -1357,6 +1372,21 @@ def _sentence_problems(
     answers = [question.turn(b.turn_id).transcript or "" for b in basis]
     pages = [page for document in handover.documents for page in document.page_texts]
     return handover_sentence_problems(text, answers, pages)
+
+
+def _basis_answer_transcripts(handover: Handover, sentences: list[HandoverSentence]) -> list[str]:
+    """선택 문장들의 근거 답 전사본(중복 제거, 빈 것은 제외)."""
+    seen: set[str] = set()
+    texts: list[str] = []
+    for sentence in sentences:
+        for basis in sentence.basis:
+            if basis.answer_id in seen:
+                continue
+            seen.add(basis.answer_id)
+            answer = handover.answer(basis.answer_id)
+            if answer is not None and answer.transcript:
+                texts.append(answer.transcript)
+    return texts
 
 
 def _validate_voice_edit_sentences(
