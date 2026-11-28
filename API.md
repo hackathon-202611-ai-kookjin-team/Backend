@@ -1823,6 +1823,7 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 | 404 | SENTENCE_NOT_FOUND | 문장이 없음 |
 | 409 | ALREADY_STARTED | 시작한 뒤 업무 목록을 고치려 함 |
 | 409 | NOT_APPROVED_YET | 승인 전에 후임자 경로 |
+| 409 | MOVED_READ_ONLY | 발령일 이후(moved 단계)에 전임자가 쓰기를 시도함(답하기·고치기·승인) |
 | 409 | GAPS_REMAIN | 빈 칸이 있는데 `accept_gaps` 없이 승인 |
 | 409 | TODAY_NOT_DONE | 오늘 몫을 끝내기 전에 더 하기 |
 | 409 | NOTHING_TO_PULL | 더 하기로 당길 질문이 없음 |
