@@ -175,6 +175,10 @@ class AiStatusOut(BaseModel):
     speech: Literal["live", "off"] = Field(
         default="off", description="질문 읽어 주기(음성 합성). live면 턴마다 speech_url이 온다"
     )
+    handover: Literal["live", "fake"] = Field(
+        default="fake",
+        description="넘겨줘 업무 뽑기·질문·꼬리질문·정리. live여도 실패·시간 초과면 그때만 대본 대역",
+    )
 
 
 class HealthAuthOut(BaseModel):
