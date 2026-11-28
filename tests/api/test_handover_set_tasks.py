@@ -44,9 +44,7 @@ def error(response: Any, status: int, code: str) -> None:
     assert response.json()["code"] == code
 
 
-def create_handover(
-    client: TestClient, names: list[str] | None = None
-) -> tuple[str, str]:
+def create_handover(client: TestClient, names: list[str] | None = None) -> tuple[str, str]:
     """새 인수인계를 만들고 (handover_id, owner_token)을 돌려준다."""
     res = client.post(
         "/api/handovers",
@@ -106,53 +104,49 @@ def test_set_tasks_basic_flow(client: TestClient) -> None:
 
 
 def test_set_tasks_affects_plan_question_count(client: TestClient) -> None:
-    """시드로 만들고 업무 목록을 바꾸면 plan.total_questions가 달라진다."""
-    res = client.post("/api/demo/handover-seed")
-    assert res.status_code in (200, 201), res.text
-    body = res.json()
-    hid, token = body["id"], body["owner_token"]
+    """업무 수를 줄이면 plan.total_questions가 작아진다."""
+    hid, token = create_handover(client, ["가", "나", "다", "라", "마"])
 
-    # 현재 질문 수 확인
-    orig_total = body["plan"]["total_questions"]
+    get_res = client.get(f"/api/handovers/{hid}", headers=auth(token))
+    assert get_res.status_code == 200, get_res.text
+    orig_total = get_res.json()["plan"]["total_questions"]
     assert orig_total > 0
 
     # 업무를 2개로 줄임
-    tasks = body["tasks"]
+    get2 = client.get(f"/api/handovers/{hid}", headers=auth(token)).json()
+    tasks = get2["tasks"]
     new_entries = [{"id": t["id"], "name": t["name"]} for t in tasks[:2]]
     res2 = set_tasks(client, hid, token, new_entries)
     assert res2.status_code == 200, res2.text
+    new_total = res2.json()["plan"]["total_questions"]
+    assert new_total < orig_total
 
 
 def test_set_tasks_then_start_first_question_is_first_task(client: TestClient) -> None:
     """PUT /tasks → POST /start → GET /today 첫 질문의 업무가 목록 첫 번째 업무."""
-    res = client.post("/api/demo/handover-seed")
-    assert res.status_code in (200, 201), res.text
-    body = res.json()
-    hid, token = body["id"], body["owner_token"]
+    hid, token = create_handover(client, ["업무A", "업무B"])
 
-    # 업무 순서 바꾸기: 두 번째 업무를 첫 번째로
-    tasks = body["tasks"]
-    if len(tasks) >= 2:
-        new_entries = [
-            {"id": tasks[1]["id"], "name": tasks[1]["name"]},
-            {"id": tasks[0]["id"], "name": tasks[0]["name"]},
-        ]
-        res2 = set_tasks(client, hid, token, new_entries)
-        assert res2.status_code == 200, res2.text
-        first_task_name = res2.json()["tasks"][0]["name"]
+    get_res = client.get(f"/api/handovers/{hid}", headers=auth(token)).json()
+    tasks = get_res["tasks"]
+    assert len(tasks) >= 2
 
-        # 새로 시드한 인수인계에서 시작하고 오늘 질문 첫 업무 확인
-        # (시드 인수인계는 이미 시작돼 있으므로 새 인수인계로 테스트)
-        hid2, token2 = create_handover(client)
-        set_tasks(client, hid2, token2, new_entries)
-        start_res = client.post(f"/api/handovers/{hid2}/start", headers=auth(token2))
-        assert start_res.status_code in (200, 201), start_res.text
+    # 순서 바꾸기: 두 번째 업무를 첫 번째로
+    new_entries = [
+        {"id": tasks[1]["id"], "name": tasks[1]["name"]},
+        {"id": tasks[0]["id"], "name": tasks[0]["name"]},
+    ]
+    res2 = set_tasks(client, hid, token, new_entries)
+    assert res2.status_code == 200, res2.text
+    first_task_name = res2.json()["tasks"][0]["name"]
 
-        today_res = client.get(f"/api/handovers/{hid2}/today", headers=auth(token2))
-        assert today_res.status_code == 200, today_res.text
-        questions = today_res.json()["questions"]
-        if questions:
-            assert questions[0]["task_name"] == first_task_name
+    start_res = client.post(f"/api/handovers/{hid}/start", headers=auth(token))
+    assert start_res.status_code in (200, 201), start_res.text
+
+    today_res = client.get(f"/api/handovers/{hid}/today", headers=auth(token))
+    assert today_res.status_code == 200, today_res.text
+    questions = today_res.json()["questions"]
+    assert questions
+    assert questions[0]["task_name"] == first_task_name
 
 
 def test_set_tasks_already_started_returns_409(client: TestClient) -> None:
@@ -201,7 +195,9 @@ def test_set_tasks_deduplicates_names(client: TestClient) -> None:
     """같은 이름이 두 번이면 하나만 남는다."""
     hid, token = create_handover(client)
     res = set_tasks(
-        client, hid, token,
+        client,
+        hid,
+        token,
         [{"id": None, "name": "중복업무"}, {"id": None, "name": "중복업무"}],
     )
     assert res.status_code == 200, res.text

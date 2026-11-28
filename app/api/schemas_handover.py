@@ -34,6 +34,14 @@ class SetTasksIn(BaseModel):
     tasks: list[TaskIn]
 
 
+class ReaskIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+class SkipIn(BaseModel):
+    reason: Literal["later", "not_applicable"]
+
+
 class SentenceEditIn(BaseModel):
     text: str = Field(description="빈 글이면 그 문장을 지운다(204)")
 
@@ -215,9 +223,7 @@ class HandoverDocumentViewOut(BaseModel):
     today: date
     progress: int
     approved_at: datetime | None
-    approval_notes: ApprovalNotesOut | None = Field(
-        default=None, description="P1 — 아직 채우지 않는다(null)"
-    )
+    approval_notes: ApprovalNotesOut | None = None
     tasks: list[DocumentTaskOut]
 
 

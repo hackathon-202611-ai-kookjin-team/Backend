@@ -170,7 +170,12 @@ def test_demo_flow_from_seed_to_successor(client: TestClient) -> None:
         }
     ]
     assert "exceptions" not in task1["gaps"] and "schedule" in task1["gaps"]
-    assert document["approval_notes"] is None
+    notes = document["approval_notes"]
+    assert notes is not None
+    assert notes["gaps"] >= 1  # 적어도 "일정" 칸은 비어 있다
+    assert isinstance(notes["raw_sentences"], int)
+    assert isinstance(notes["pii_check_sentences"], int)
+    assert notes["audio_pii_notice"] is False  # 타자 답만 했으므로
 
     # 다음 날: 답하지 않은 3일차 질문이 4일차 맨 앞으로
     leftover = today["questions"][1]["id"]
@@ -474,3 +479,28 @@ def test_seed_reset_replaces_only_the_seeded_handover(client: TestClient) -> Non
         404,
         "HANDOVER_NOT_FOUND",
     )
+
+
+def test_handover_approval_notes_in_document(client: TestClient) -> None:
+    """approval_notes 필드: gaps 합계·raw·pii_check 문장 수·녹음 여부."""
+    handover = seed(client)
+    hid, owner = handover["id"], handover["owner_token"]
+
+    # 답하기 전: 빈 칸만 있고 문장 없음
+    doc = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    notes = doc["approval_notes"]
+    assert notes is not None
+    assert notes["gaps"] >= 1
+    assert notes["raw_sentences"] == 0
+    assert notes["pii_check_sentences"] == 0
+    assert notes["audio_pii_notice"] is False
+
+    # 타자 답 하나 → 문장 추가, 오디오 없으므로 audio_pii_notice 여전히 False
+    today = client.get(f"/api/handovers/{hid}/today", headers=auth(owner)).json()
+    live = today["questions"][0]
+    answer(client, (hid, owner), live["id"], f"{live['id']}-t1", LIVE_ANSWER)
+    doc2 = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    notes2 = doc2["approval_notes"]
+    assert notes2["audio_pii_notice"] is False
+    # 문장이 생겼으니 gaps는 줄었거나 같다
+    assert notes2["gaps"] <= notes["gaps"]
