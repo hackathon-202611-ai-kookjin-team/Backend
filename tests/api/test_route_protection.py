@@ -117,6 +117,7 @@ HANDOVER: set[Route] = {
     ("GET", "/api/handovers/{handover_id}/questions/{question_id}/turns/{turn_id}/speech"),
     ("GET", "/api/handovers/{handover_id}/document"),
     ("PATCH", "/api/handovers/{handover_id}/document/sentences/{sentence_id}"),
+    ("POST", "/api/handovers/{handover_id}/document/sentences/{sentence_id}/reask"),
     ("GET", "/api/handovers/{handover_id}/answers/{answer_id}/audio"),
     ("POST", "/api/handovers/{handover_id}/approve"),
     ("POST", "/api/handovers/{handover_id}/demo/next-day"),

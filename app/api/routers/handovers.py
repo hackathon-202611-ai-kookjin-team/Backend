@@ -497,6 +497,26 @@ async def patch_sentence(
     return sentence_out(sentence, service.today(handover))
 
 
+@router.post(
+    "/handovers/{handover_id}/document/sentences/{sentence_id}/reask",
+    response_model=s.TodayQuestionOut,
+    status_code=201,
+)
+async def reask_sentence(
+    handover_id: str,
+    sentence_id: str,
+    body: s.ReaskIn,
+    request: Request,
+    container: ContainerDep,
+) -> s.TodayQuestionOut:
+    """문장을 다시 묻게 한다. AI가 꼬리질문을 만들어 오늘 몫 맨 앞에 넣는다(`kind: reask`)."""
+    service = container.handover
+    token = _token(request)
+    question = await service.reask(handover_id, token, sentence_id, body.note)
+    handover = service.owner(handover_id, token)
+    return question_out(handover, question)
+
+
 @router.get("/handovers/{handover_id}/answers/{answer_id}/audio")
 async def get_answer_audio(
     handover_id: str, answer_id: str, request: Request, container: ContainerDep

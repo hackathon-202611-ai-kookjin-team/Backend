@@ -538,6 +538,65 @@ class HandoverService:
         self._repo.save(handover)
         return sentence
 
+    async def reask(
+        self,
+        handover_id: str,
+        token: str | None,
+        sentence_id: str,
+        note: str,
+    ) -> HandoverQuestion:
+        """문장을 다시 묻게 한다. AI가 꼬리질문을 만들어 오늘 몫 맨 앞에 넣는다."""
+        handover = self.owner(handover_id, token)
+        sentence = handover.sentence(sentence_id)
+        today = self.today(handover)
+        # 그 문장의 근거 답 중 첫 번째로 InterviewRequest를 구성
+        basis = sentence.basis[0] if sentence.basis else None
+        if basis is not None:
+            basis_question = next(
+                (q for q in handover.questions if q.id == basis.question_id), None
+            )
+        else:
+            basis_question = None
+        if basis_question is None:
+            # 근거 없으면 note로만 질문
+            prompt = note.strip() if note.strip() else f'"{sentence.text}"에 대해 더 알려 주세요.'
+            quote = ""
+        else:
+            task = handover.task(basis_question.task_id)
+            request = InterviewRequest(
+                task_name=task.name if task else "",
+                kind=basis_question.kind,
+                question_prompt=basis_question.prompt,
+                turns=tuple(
+                    InterviewTurn(prompt=t.prompt, quote=t.quote, transcript=t.transcript)
+                    for t in basis_question.turns
+                    if t.transcript is not None
+                ),
+                anchor_excerpt=basis_question.anchor.excerpt if basis_question.anchor else "",
+                anchor_page_text=_anchor_page_text(handover, basis_question),
+            )
+            draft = await self._ai.follow_up.follow_up(request)
+            if draft is not None and draft.quote and not _follow_up_problems(request, draft.prompt, draft.quote):
+                prompt = draft.prompt
+                quote = draft.quote
+            else:
+                prompt = note.strip() if note.strip() else f'"{sentence.text}"에 대해 더 알려 주세요.'
+                quote = ""
+        question = _new_question(
+            handover,
+            task_id=sentence.task_id,
+            kind=QuestionKind.REASK,
+            prompt=prompt,
+            anchor=None,
+        )
+        if quote:
+            question.turns[0].quote = quote
+        handover.put_first_today(question, today)
+        self._repo.save(handover)
+        if self._voice is not None:
+            self._voice.warm([question.prompt])
+        return question
+
     def audio(self, handover_id: str, token: str | None, answer_id: str) -> StoredFile:
         """녹음 듣기: 전임자는 언제나, 후임자는 승인 뒤."""
         handover, role = self._role(handover_id, token)
