@@ -11,7 +11,7 @@ import re
 import secrets
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
 
 from app.domain.errors import (
@@ -879,104 +879,178 @@ def _same(given: bytes, expected: str) -> bool:
 # ── HWPX 블록 생성 ────────────────────────────────────────────────────────
 
 
+DRAFT_LINE = "초안 — 전임자 승인 전"
+NO_ANSWER = "(아직 답 없음)"
+SECTION_LABELS: dict[Section, str] = {
+    Section.PROCEDURE: "절차",
+    Section.EXCEPTIONS: "예외와 판단 기준",
+    Section.PEOPLE: "협의할 사람",
+    Section.SCHEDULE: "연간 일정",
+    Section.MISTAKES: "자주 하는 실수",
+}
+_EXPORT_TZ = timezone(timedelta(hours=9))  # 기관 현지 날짜(Asia/Seoul)
+_FACE = "맑은 고딕"
+
+
+def _dotted(day: date) -> str:
+    """공문서 날짜 표기: 2026. 12. 3."""
+    return f"{day.year}. {day.month}. {day.day}."
+
+
+def _sentence_line(sentence: HandoverSentence) -> str:
+    """후임자 화면과 같은 문장(이미 가려진 글)에 표시를 글로 붙인다."""
+    text = sentence.text
+    if sentence.raw:
+        text += " (정리 안 됨)"
+    elif sentence.edited:
+        text += " (전임자 수정)"
+    if sentence.changed_after_approval:
+        text += " (승인 후 바뀜)"
+    return f"• {text}"
+
+
+def _section_text(handover: Handover, task_id: str, section: Section) -> str:
+    lines = [_sentence_line(s) for s in handover.task_sentences(task_id) if s.section is section]
+    return "\n".join(lines) if lines else NO_ANSWER
+
+
 def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object]]:
-    """인수인계서를 HWPX 블록 목록으로 변환한다. 외부 의존 없는 순수 함수.
+    """인수인계서를 사무인계인수서 서식의 HWPX 블록 목록으로 바꾼다. 외부 의존 없는 순수 함수.
 
-    블록 형식: type(str) + 형식별 필드.
-    - style: font, size, margin_mm
-    - title: text
-    - heading: text, level
-    - paragraph: text, bold
-    - bullet: text
-    - meta: label, value
-    - table: headers(list[str]), rows(list[list[str]])
-    - page_break: (필드 없음)
-    - rule: (필드 없음)
+    블록 형식은 tools/hwpx_engine/build.mjs 머리 주석을 따른다.
+    1쪽: 제목, (승인 전이면) 초안 표시, 기본 정보 표, 업무 현황 표.
+    2쪽부터: 업무마다 구분|내용 표, 맺음말, 날짜, 서명 표, 꼬리말.
     """
-    blocks: list[dict[str, object]] = []
+    approved = handover.approved_at is not None
+    approved_day = (
+        _dotted(handover.approved_at.astimezone(_EXPORT_TZ).date())
+        if handover.approved_at
+        else "승인 전"
+    )
+    departure = _dotted(handover.departure_date) if handover.departure_date else "미정"
+    tasks = handover.ordered_tasks()
 
-    # 1. 스타일 블록
-    blocks.append(
+    blocks: list[dict[str, object]] = [
         {
             "type": "style",
-            "title": {"face": "나눔고딕", "size": 1600},
-            "heading": {"face": "나눔고딕", "size": 1200},
-            "body": {"face": "나눔고딕", "size": 1000},
-            "margins_mm": 25,
-        }
-    )
+            "title": {"face": _FACE, "size": 2200, "bold": True},
+            "heading": {"face": _FACE, "size": 1250, "bold": True},
+            "body": {"face": _FACE, "size": 1000},
+            "header_fill": "#e6ebf2",
+            "margins_mm": {"left": 20, "right": 20, "top": 20, "bottom": 18},
+            "line_spacing": 150,
+            "header_mm": 8,
+            "footer_mm": 8,
+            "trim_end": True,
+        },
+        {"type": "title", "text": "사 무 인 계 인 수 서", "align": "center"},
+        {"type": "meta", "text": "넘겨줘 인수인계서", "align": "center"},
+    ]
+    if not approved:
+        blocks.append({"type": "paragraph", "text": DRAFT_LINE, "bold": True, "align": "center"})
 
-    # 2. 제목
-    blocks.append({"type": "title", "text": "인수인계서"})
-
-    # 3. 메타 블록들 (엔진이 읽는 text 필드, 블록당 한 줄)
-    approved_str = handover.approved_at.strftime("%Y-%m-%d") if handover.approved_at else "승인 전"
-    departure_str = (
-        handover.departure_date.strftime("%Y-%m-%d") if handover.departure_date else "미정"
-    )
-    blocks.append({"type": "meta", "text": f"제목: {handover.title}"})
-    blocks.append({"type": "meta", "text": f"전임자: {handover.owner_name}"})
-    blocks.append({"type": "meta", "text": f"발령일: {departure_str}"})
-    blocks.append({"type": "meta", "text": f"승인일: {approved_str}"})
-    blocks.append({"type": "meta", "text": f"만든 날: {today.strftime('%Y-%m-%d')}"})
-
-    # 4. 승인 전 초안 경고
-    if not handover.approved_at:
-        blocks.append({"type": "paragraph", "text": "초안 — 전임자 승인 전", "bold": True})
-
-    blocks.append({"type": "rule"})
-
-    # 5. 요약 표 (순서 | 업무 | 정리된 문장 | 빈 칸)
-    header_row: list[str] = ["순서", "업무", "정리된 문장", "빈 칸"]
-    table_rows: list[list[str]] = []
-    for task in handover.ordered_tasks():
-        sentences = handover.task_sentences(task.id)
-        filled = len(sentences)
-        gaps = len(handover.gaps(task.id))
-        table_rows.append([str(task.order), task.name, str(filled), str(gaps)])
+    # 기본 정보 (라벨|값|라벨|값)
+    blocks.append({"type": "heading", "text": "기본 정보", "keep_next": True})
     blocks.append(
         {
             "type": "table",
-            "widths": [0.6, 4.0, 1.4, 1.2],
-            "rows": [header_row, *table_rows],
-            "roles": [["header"] * 4, *[["text"] * 4 for _ in table_rows]],
+            "widths": [1.2, 2.3, 1.2, 2.3],
+            "row_heights_mm": [9] * 4,
+            "cell_align": "left",
+            "rows": [
+                ["업무", handover.title, "", ""],
+                ["인계자", handover.owner_name, "인수자", ""],
+                ["발령일", departure, "인계인수일", approved_day],
+                ["작성일", _dotted(today), "상태", "승인 완료" if approved else "초안(승인 전)"],
+            ],
+            "roles": [["label", "text", "label", "text"]] * 4,
+            "merges": [[0, 1, 0, 3]],
         }
     )
 
+    # 1. 업무 현황
+    summary_rows: list[list[str]] = []
+    for number, task in enumerate(tasks, start=1):
+        filled = len(handover.task_sentences(task.id))
+        gaps = len(handover.gaps(task.id))
+        summary_rows.append([str(number), task.name, f"{filled}문장", f"{gaps}칸"])
+    blocks.append({"type": "heading", "text": "1. 업무 현황", "keep_next": True})
+    blocks.append(
+        {
+            "type": "table",
+            "widths": [0.7, 4.6, 1.3, 1.1],
+            "row_heights_mm": [8] * (len(summary_rows) + 1),
+            "cell_align": "left",
+            "rows": [["순번", "업무", "정리된 내용", "빈 칸"], *summary_rows],
+            "roles": [["header"] * 4, *[["text"] * 4] * len(summary_rows)],
+            "aligns": [[], *[["center", "left", "center", "center"]] * len(summary_rows)],
+        }
+    )
     blocks.append({"type": "page_break"})
 
-    # 6. 업무마다 세부 내용
-    section_label = {
-        Section.PROCEDURE: "절차",
-        Section.EXCEPTIONS: "예외와 판단 기준",
-        Section.PEOPLE: "협의할 사람",
-        Section.SCHEDULE: "연간 일정",
-        Section.MISTAKES: "자주 하는 실수",
-    }
+    # 2. 업무별 인수인계 사항
+    blocks.append({"type": "heading", "text": "2. 업무별 인수인계 사항", "keep_next": True})
+    for number, task in enumerate(tasks, start=1):
+        blocks.append(
+            {"type": "heading", "text": f"2-{number}. {task.name}", "size": 11, "keep_next": True}
+        )
+        blocks.append(
+            {
+                "type": "table",
+                "widths": [1, 4],
+                "row_heights_mm": [8] * (len(SECTIONS) + 1),
+                "cell_align": "left",
+                "rows": [
+                    ["구분", "내용"],
+                    *[
+                        [SECTION_LABELS[section], _section_text(handover, task.id, section)]
+                        for section in SECTIONS
+                    ],
+                ],
+                "roles": [["header", "header"], *[["label", "text"]] * len(SECTIONS)],
+            }
+        )
 
-    for task in handover.ordered_tasks():
-        blocks.append({"type": "heading", "text": f"{task.order}. {task.name}", "level": 1})
-
-        for section in SECTIONS:
-            label = section_label.get(section, section.value)
-            # 굵은 소항목 제목
-            blocks.append({"type": "paragraph", "text": label, "bold": True})
-            task_sentences = [s for s in handover.task_sentences(task.id) if s.section is section]
-            if task_sentences:
-                for sentence in task_sentences:
-                    text = sentence.text
-                    if sentence.raw:
-                        text = text + " (정리 안 됨)"
-                    elif sentence.edited:
-                        text = text + " (전임자 수정)"
-                    if sentence.changed_after_approval:
-                        text = text + " (승인 후 바뀜)"
-                    blocks.append({"type": "bullet", "text": text})
-            else:
-                blocks.append({"type": "bullet", "text": "(아직 답 없음)"})
-
-    # 7. 꼬리말
-    blocks.append({"type": "rule"})
-    blocks.append({"type": "meta", "text": "만든 도구: 넘겨줘로 만든 인수인계서"})
-
+    # 맺음말과 서명
+    blocks.append({"type": "paragraph", "text": ""})
+    blocks.append(
+        {
+            "type": "paragraph",
+            "text": "위와 같이 인계인수합니다.",
+            "align": "center",
+            "keep_next": True,
+        }
+    )
+    blocks.append(
+        {
+            "type": "paragraph",
+            "text": f"{today.year}년 {today.month}월 {today.day}일",
+            "align": "center",
+            "keep_next": True,
+        }
+    )
+    blocks.append({"type": "paragraph", "text": "", "keep_next": True})
+    blocks.append(
+        {
+            "type": "table",
+            "widths": [1.1, 2.2, 1.4, 1.6, 1.6],
+            "row_heights_mm": [8, 12, 12, 12],
+            "cell_align": "left",
+            "rows": [
+                ["구분", "소속", "직위", "성명", "서명(인)"],
+                ["인계자", "", "", handover.owner_name, ""],
+                ["인수자", "", "", "", ""],
+                ["입회자", "", "", "", ""],
+            ],
+            "roles": [["header"] * 5, *[["label", "text", "text", "text", "text"]] * 3],
+            "aligns": [[], *[["center"] * 5] * 3],
+        }
+    )
+    blocks.append(
+        {
+            "type": "meta",
+            "text": "넘겨줘로 작성 · 문장마다 전임자의 답이 근거로 남아 있습니다",
+            "align": "right",
+        }
+    )
     return blocks
