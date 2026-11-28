@@ -36,6 +36,7 @@ from app.application.handover_ports import (
     HandoverAi,
     HandoverDemoPack,
     HandoverDemoSource,
+    HandoverFollowUpDraft,
     HandoverQuestionDraft,
     HandoverRepository,
     InterviewRequest,
@@ -395,18 +396,21 @@ class HandoverService:
 
             request = _interview_request(handover, question)
             none_answer = is_none_answer(text)
+            draft, summary_result = await self._follow_up_and_summary(
+                request,
+                ask_follow_up=question.can_follow_up() and not none_answer,
+                summarize=not none_answer,
+            )
             follow: Turn | None = None
-            if question.can_follow_up() and not none_answer:
-                draft = await self._ai.follow_up.follow_up(request)
-                if (
-                    draft is not None
-                    and draft.quote
-                    and draft.quote in text
-                    and not _follow_up_problems(request, draft.prompt, draft.quote)
-                ):
-                    follow = question.add_follow_up(draft.prompt, draft.quote)
-                    if self._voice is not None:
-                        self._voice.warm([follow.prompt])
+            if (
+                draft is not None
+                and draft.quote
+                and draft.quote in text
+                and not _follow_up_problems(request, draft.prompt, draft.quote)
+            ):
+                follow = question.add_follow_up(draft.prompt, draft.quote)
+                if self._voice is not None:
+                    self._voice.warm([follow.prompt])
             if follow is None:
                 question.status = QuestionStatus.ANSWERED
 
@@ -425,10 +429,30 @@ class HandoverService:
                     else []
                 )
             else:
-                drafts = await self._ai.summarizer.summarize(request)
+                drafts = summary_result or []
             answer.changes = _apply_sentences(handover, question, turn_index, drafts, today)
             self._repo.save(handover)
             return self._answer_result(handover, question, answer)
+
+    async def _follow_up_and_summary(
+        self, request: InterviewRequest, *, ask_follow_up: bool, summarize: bool
+    ) -> tuple[HandoverFollowUpDraft | None, list[SentenceDraft] | None]:
+        """꼬리질문과 정리를 동시에 부른다. 서로의 결과가 필요 없어서, 차례로 부르면 두 시간의 합만큼 기다린다.
+
+        둘 다 같은 `request`(방금 답까지)를 본다. 꼬리질문이 실패하면 꼬리질문 없이 넘어가고, 정리가
+        실패하면 지금처럼 오류로 올린다(두 포트 모두 감싸기에서 시간 초과·실패를 먼저 대역으로 넘긴다).
+        """
+        follow_result, summary_result = await asyncio.gather(
+            self._ai.follow_up.follow_up(request) if ask_follow_up else _none(),
+            self._ai.summarizer.summarize(request) if summarize else _none(),
+            return_exceptions=True,
+        )
+        if isinstance(summary_result, BaseException):
+            raise summary_result
+        if isinstance(follow_result, BaseException):
+            logger.warning("넘겨줘 꼬리질문 실패, 꼬리질문 없이 넘어감: %r", follow_result)
+            follow_result = None
+        return follow_result, summary_result
 
     def _answer_result(
         self, handover: Handover, question: HandoverQuestion, answer: HandoverAnswer
@@ -877,6 +901,11 @@ def _basis_for(
         start_ms=0 if answer.has_audio else None,
         end_ms=answer.duration_ms if answer.has_audio else None,
     )
+
+
+async def _none() -> None:
+    """동시에 부를 때 부르지 않는 쪽 자리."""
+    return None
 
 
 def _apply_sentences(
