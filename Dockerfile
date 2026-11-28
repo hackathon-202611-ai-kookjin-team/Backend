@@ -20,7 +20,7 @@ RUN uv sync --frozen --no-dev
 COPY app ./app
 COPY tools/hwpx_engine ./tools/hwpx_engine
 # rhwp 런타임(wasm 약 12MB)은 git에 없어서 이미지에 넣지 않고 이 경로에 읽기 전용으로 붙인다(deploy/compose.yaml)
-ENV SEOLMYEONG_HANDOVER_HWPX_RUNTIME_DIR=/opt/rhwp-runtime
+ENV NEOMGYEOJWO_HANDOVER_HWPX_RUNTIME_DIR=/opt/rhwp-runtime
 
 # 인수인계·올린 문서·녹음·쪽 그림·읽어 준 소리와 AI 사용량 기록은 볼륨(/data)에 둔다
 ENV NEOMGYEOJWO_DATA_DIR=/data/store \

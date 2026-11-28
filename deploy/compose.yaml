@@ -10,10 +10,10 @@ services:
     build: ..
     env_file: ../.env
     environment:
-      SEOLMYEONG_STORE: file
-      SEOLMYEONG_DATA_DIR: /data/store
-      SEOLMYEONG_USAGE_LEDGER_PATH: /data/usage/ledger.jsonl
-      SEOLMYEONG_HANDOVER_HWPX_RUNTIME_DIR: /opt/rhwp-runtime
+      NEOMGYEOJWO_STORE: file
+      NEOMGYEOJWO_DATA_DIR: /data/store
+      NEOMGYEOJWO_USAGE_LEDGER_PATH: /data/usage/ledger.jsonl
+      NEOMGYEOJWO_HANDOVER_HWPX_RUNTIME_DIR: /opt/rhwp-runtime
     volumes:
       - data:/data
       # rhwp 런타임 폴더(rhwp.js·rhwp_bg.wasm). 없으면 한글 내보내기만 503 EXPORT_UNAVAILABLE
