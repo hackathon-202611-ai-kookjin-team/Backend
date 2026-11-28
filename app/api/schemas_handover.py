@@ -206,9 +206,7 @@ class HandoverDocumentViewOut(BaseModel):
     today: date
     progress: int
     approved_at: datetime | None
-    approval_notes: ApprovalNotesOut | None = Field(
-        default=None, description="P1 — 아직 채우지 않는다(null)"
-    )
+    approval_notes: ApprovalNotesOut | None = None
     tasks: list[DocumentTaskOut]
 
 
