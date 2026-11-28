@@ -694,7 +694,26 @@ def _interview_request(handover: Handover, question: HandoverQuestion) -> Interv
             for t in question.turns
             if t.transcript is not None
         ),
+        anchor_excerpt=question.anchor.excerpt if question.anchor else "",
+        anchor_page_text=_anchor_page_text(handover, question),
+        earlier_answers=tuple(
+            t.transcript
+            for other in handover.questions
+            if other.task_id == question.task_id and other.id != question.id
+            for t in other.turns
+            if t.transcript
+        ),
     )
+
+
+def _anchor_page_text(handover: Handover, question: HandoverQuestion) -> str:
+    anchor = question.anchor
+    if anchor is None:
+        return ""
+    for document in handover.documents:
+        if document.id == anchor.document_id and 0 < anchor.page <= len(document.page_texts):
+            return document.page_texts[anchor.page - 1]
+    return ""
 
 
 def _basis_for(

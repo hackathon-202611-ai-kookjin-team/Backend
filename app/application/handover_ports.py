@@ -106,6 +106,10 @@ class InterviewRequest:
     kind: QuestionKind
     question_prompt: str
     turns: tuple[InterviewTurn, ...]
+    anchor_excerpt: str = ""  # 본 질문이 짚은 문서 문장(없으면 빈 글)
+    anchor_page_text: str = ""  # 그 문장이 있는 쪽의 글자 전체(쪽 그림 변환 전이면 빈 글)
+    # 같은 업무의 다른 질문에서 이미 들은 답들(SPEC 6-2 "이미 답한 것은 다시 묻지 않는다", 근거 검사 대조용)
+    earlier_answers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

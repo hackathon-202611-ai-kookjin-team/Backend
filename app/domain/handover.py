@@ -196,6 +196,8 @@ class HandoverDocument:
     content_type: str = "application/octet-stream"
     pages: int = 0  # 쪽 그림 변환을 붙이면 채운다
     status: DocumentStatus = DocumentStatus.READY
+    # 쪽마다 글자(1쪽이 [0]). 쪽 그림 변환이 채우고, 질문 만들기·근거 검사가 읽는다
+    page_texts: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
