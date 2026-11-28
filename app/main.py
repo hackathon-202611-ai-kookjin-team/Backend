@@ -24,7 +24,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     built = container or build_container(settings)
 
     app = FastAPI(
-        title="넘겨줘 API",
+        title="IT다 API",
         description="떠나는 담당자의 업무 문서를 근거로 묻고, 답을 인수인계서로 정리하는 인터뷰 서비스. "
         "AI는 질문만 하고, 노하우는 전임자의 것이다.",
         version="0.3.0",

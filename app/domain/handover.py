@@ -944,7 +944,7 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
             "trim_end": True,
         },
         {"type": "title", "text": "사 무 인 계 인 수 서", "align": "center"},
-        {"type": "meta", "text": "넘겨줘 인수인계서", "align": "center"},
+        {"type": "meta", "text": "IT다 인수인계서", "align": "center"},
     ]
     if not approved:
         blocks.append({"type": "paragraph", "text": DRAFT_LINE, "bold": True, "align": "center"})
@@ -1049,7 +1049,7 @@ def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object
     blocks.append(
         {
             "type": "meta",
-            "text": "넘겨줘로 작성 · 문장마다 전임자의 답이 근거로 남아 있습니다",
+            "text": "IT다로 작성 · 문장마다 전임자의 답이 근거로 남아 있습니다",
             "align": "right",
         }
     )
