@@ -1,0 +1,48 @@
+# 넘겨줘 미니 서버 배포: 백엔드 + 화면(Caddy). HTTPS는 서버의 `tailscale serve`가 맡는다(마이크는 HTTPS에서만 열린다).
+# 준비와 켜는 법은 deploy/README.md.
+#   docker compose -f deploy/compose.yaml up -d --build     켜기·코드 바꾼 뒤 다시 켜기
+#   docker compose -f deploy/compose.yaml logs -f backend   로그
+#   docker compose -f deploy/compose.yaml down              끄기(데이터는 볼륨에 남는다)
+name: neomgyeojwo
+
+services:
+  backend:
+    build: ..
+    env_file: ../.env
+    environment:
+      SEOLMYEONG_STORE: file
+      SEOLMYEONG_DATA_DIR: /data/store
+      SEOLMYEONG_USAGE_LEDGER_PATH: /data/usage/ledger.jsonl
+      SEOLMYEONG_HANDOVER_HWPX_RUNTIME_DIR: /opt/rhwp-runtime
+    volumes:
+      - data:/data
+      # rhwp 런타임 폴더(rhwp.js·rhwp_bg.wasm). 없으면 한글 내보내기만 503 EXPORT_UNAVAILABLE
+      - ${RHWP_RUNTIME_DIR:-${HOME}/.local/share/handover-rhwp/runtime}:/opt/rhwp-runtime:ro
+    restart: unless-stopped
+
+  web:
+    build:
+      # Frontend 저장소를 Backend 옆에 clone해 둔다(…/Backend, …/Frontend)
+      context: ${FRONTEND_DIR:-../../Frontend}
+      dockerfile_inline: |
+        FROM node:22-bookworm-slim AS build
+        WORKDIR /app
+        RUN corepack enable
+        COPY package.json pnpm-lock.yaml ./
+        # prepare 스크립트(git 훅 켜기)는 컨테이너에 git이 없어 건너뛴다
+        RUN pnpm install --frozen-lockfile --ignore-scripts
+        COPY . .
+        RUN pnpm build
+        FROM caddy:2-alpine
+        COPY --from=build /app/dist /srv
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      # 서버 밖으로는 열지 않는다. tailscale serve가 https → 127.0.0.1:8080으로 넘긴다
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  data:
