@@ -1,0 +1,9 @@
+[Unit]
+Description=넘겨줘 자동 반영(main 새 커밋 → 빌드 → 재시작)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dev
+ExecStart=/home/dev/neomgyeojwo/Backend/deploy/auto-deploy.sh

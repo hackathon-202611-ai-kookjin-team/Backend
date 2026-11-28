@@ -1,0 +1,10 @@
+[Unit]
+Description=넘겨줘 자동 반영을 90초마다 확인
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=90s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
