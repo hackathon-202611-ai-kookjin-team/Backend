@@ -223,6 +223,12 @@ ERROR_SPECS: dict[type[Exception], ErrorSpec] = {
     handover_domain.MovedReadOnlyError: ErrorSpec(
         409, "MOVED_READ_ONLY", "발령 뒤에는 인수인계서를 바꿀 수 없어요."
     ),
+    handover_domain.ProposalNotFoundError: ErrorSpec(
+        404, "PROPOSAL_NOT_FOUND", "그 제안을 찾을 수 없어요. 화면을 새로고침해 주세요."
+    ),
+    handover_domain.ProposalStaleError: ErrorSpec(
+        409, "PROPOSAL_STALE", "제안한 뒤 문장이 바뀌었어요. 다시 고쳐 주세요."
+    ),
     handover_domain.ExportUnavailableError: ErrorSpec(
         503, "EXPORT_UNAVAILABLE", "HWPX 내보내기 엔진이 준비되지 않았어요."
     ),

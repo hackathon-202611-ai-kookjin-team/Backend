@@ -121,11 +121,15 @@ HANDOVER: set[Route] = {
     ("PATCH", "/api/handovers/{handover_id}/document/sentences/{sentence_id}"),
     ("POST", "/api/handovers/{handover_id}/document/sentences/{sentence_id}/reask"),
     ("GET", "/api/handovers/{handover_id}/answers/{answer_id}/audio"),
+    ("GET", "/api/handovers/{handover_id}/voice-edit-audio/{audio_id}"),
     ("POST", "/api/handovers/{handover_id}/approve"),
     ("POST", "/api/handovers/{handover_id}/demo/next-day"),
     ("GET", "/api/handovers/{handover_id}/successor/document"),
     ("POST", "/api/handovers/{handover_id}/successor/ask"),
     ("GET", "/api/handovers/{handover_id}/successor/asked"),
+    ("POST", "/api/handovers/{handover_id}/document/voice-edit"),
+    ("POST", "/api/handovers/{handover_id}/document/voice-edit/{proposal_id}/apply"),
+    ("DELETE", "/api/handovers/{handover_id}/document/voice-edit/{proposal_id}"),
     ("GET", "/api/handovers/{handover_id}/export.hwpx"),
 }
 TABLE = PROFESSOR | USAGE | MEDIA | SESSION | UPLOAD_TOKEN | PUBLIC | HANDOVER

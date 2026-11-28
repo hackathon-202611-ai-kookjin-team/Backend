@@ -80,16 +80,21 @@ from app.domain.handover import (
     NotApprovedYetError,
     NoTasksError,
     Phase,
+    ProposalStaleError,
     QuestionAnchor,
     QuestionKind,
     QuestionStatus,
     Role,
+    Section,
     SentenceBasis,
+    SentenceNotFoundError,
     SuccessorAsk,
     TaskSource,
     TasksStatus,
     Turn,
     TurnKind,
+    VoiceEditProposal,
+    VoiceEditSentenceDraft,
     check_departure,
     handover_to_blocks,
     is_none_answer,
@@ -146,6 +151,23 @@ class AnswerResult:
     question: HandoverQuestion
     answer: HandoverAnswer
     next_turn: Turn | None
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceEditCommand:
+    handover_id: str
+    token: str | None
+    sentence_ids: list[str]
+    audio: StoredFile | None = None
+    device_transcript: str | None = None
+    duration_sec: float | None = None
+    client_attempt_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceEditApplyResult:
+    document_changes: DocumentChanges
+    sentences: list[HandoverSentence]
 
 
 @dataclass(frozen=True, slots=True)
@@ -686,6 +708,12 @@ class HandoverService:
         handover, role = self._role(handover_id, token)
         if role is Role.SUCCESSOR and not handover.approved:
             raise NotApprovedYetError("아직 전임자가 확인 중이에요")
+        if answer_id.startswith(VOICE_EDIT_AUDIO_PREFIX):
+            # 말로 고치기 녹음도 근거에 답처럼 붙으므로, 화면은 같은 녹음 듣기 주소로 부른다.
+            voice = self._repo.get_file(_voice_edit_audio_key(handover_id, answer_id))
+            if voice is None:
+                raise AudioNotFoundError(f"말로 고치기 녹음 {answer_id}이(가) 없습니다")
+            return voice
         answer = handover.answer(answer_id)
         if answer is None or not answer.has_audio or answer.audio_key is None:
             raise AudioNotFoundError(f"답 {answer_id}에 녹음이 없습니다")
@@ -693,6 +721,190 @@ class HandoverService:
         if clip is None:
             raise AudioNotFoundError(f"답 {answer_id}의 녹음 파일이 없습니다")
         return clip
+
+    def voice_edit_audio(self, handover_id: str, token: str | None, audio_id: str) -> StoredFile:
+        """말로 고치기 녹음 듣기: 전임자는 언제나, 후임자는 승인 뒤."""
+        handover, role = self._role(handover_id, token)
+        if role is Role.SUCCESSOR and not handover.approved:
+            raise NotApprovedYetError("아직 전임자가 확인 중이에요")
+        clip = self._repo.get_file(_voice_edit_audio_key(handover_id, audio_id))
+        if clip is None:
+            raise AudioNotFoundError(f"말로 고치기 녹음 {audio_id}이(가) 없습니다")
+        return clip
+
+    # ── 말로 고치기 ──
+    async def propose_voice_edit(self, cmd: VoiceEditCommand) -> VoiceEditProposal:
+        """말로 고치기 제안을 만든다. 문서는 아직 바뀌지 않는다."""
+        async with self._lock(cmd.handover_id):
+            handover = self.owner(cmd.handover_id, cmd.token)
+            self._writable(handover)
+
+            if cmd.client_attempt_id:
+                prior = next(
+                    (
+                        p
+                        for p in handover.voice_edit_proposals
+                        if p.client_attempt_id == cmd.client_attempt_id
+                    ),
+                    None,
+                )
+                if prior is not None:
+                    return prior
+
+            sentences = _validate_voice_edit_sentences(handover, cmd.sentence_ids)
+            task_id = sentences[0].task_id
+            task = handover.task(task_id)
+            task_name = task.name if task else ""
+
+            instruction = await self._transcribe_voice_edit(
+                handover, cmd.audio, cmd.device_transcript, cmd.duration_sec
+            )
+            if not instruction:
+                raise InvalidHandoverError("받아쓴 내용이 없어요. 다시 말해 주세요.")
+
+            audio_id = await self._store_voice_edit_audio(handover, cmd.audio)
+            answer_transcripts = _basis_answer_transcripts(handover, sentences)
+            after_drafts, fallback = await self._rewrite_sentences(
+                sentences, task_name, instruction, answer_transcripts
+            )
+
+            proposal = VoiceEditProposal(
+                id=handover.new_id("ve"),
+                task_id=task_id,
+                instruction=instruction,
+                sentence_ids=list(cmd.sentence_ids),
+                before=[
+                    HandoverSentence(
+                        id=s.id,
+                        task_id=s.task_id,
+                        section=s.section,
+                        text=s.text,
+                        basis=list(s.basis),
+                        edited=s.edited,
+                        original_text=s.original_text,
+                    )
+                    for s in sentences
+                ],
+                after=after_drafts,
+                fallback=fallback,
+                audio_id=audio_id,
+                created_at=self._clock.now(),
+                client_attempt_id=cmd.client_attempt_id,
+            )
+            handover.voice_edit_proposals.append(proposal)
+            self._repo.save(handover)
+            return proposal
+
+    async def _store_voice_edit_audio(
+        self, handover: Handover, audio: StoredFile | None
+    ) -> str | None:
+        if audio is None:
+            return None
+        audio_id = handover.new_id(VOICE_EDIT_AUDIO_PREFIX)
+        self._repo.put_file(_voice_edit_audio_key(handover.id, audio_id), audio)
+        return audio_id
+
+    async def _rewrite_sentences(
+        self,
+        sentences: list[HandoverSentence],
+        task_name: str,
+        instruction: str,
+        answer_transcripts: list[str] | None = None,
+    ) -> tuple[list[VoiceEditSentenceDraft], bool]:
+        """AI로 문장을 고친다. 실패하거나 없으면 원래 문장 그대로(fallback=True)."""
+        orig = [VoiceEditSentenceDraft(section=s.section.value, text=s.text) for s in sentences]
+        if self._ai.voice_editor is None:
+            return orig, True
+        transcripts = [instruction, *(answer_transcripts or [])]
+        try:
+            result = await self._ai.voice_editor.rewrite(
+                task_name=task_name,
+                sentences=sentences,
+                answer_transcripts=transcripts,
+                instruction=instruction,
+            )
+        except Exception as exc:
+            logger.warning("넘겨줘 말로 고치기 AI 실패(%s) → fallback", exc)
+            return orig, True
+        if result is None:
+            return orig, True
+        if [(d.section, d.text.strip()) for d in result] == [(d.section, d.text) for d in orig]:
+            # 바뀐 것이 없으면 "고치지 못함"으로 알린다(화면이 다시 말하기·직접 고치기를 권한다).
+            return orig, True
+        return result, False
+
+    async def _transcribe_voice_edit(
+        self,
+        handover: Handover,
+        audio: StoredFile | None,
+        device_transcript: str | None,
+        duration_sec: float | None,
+    ) -> str:
+        """말로 고치기용 받아쓰기. 타자 입력이 먼저, 녹음이면 서버 인식 → 브라우저 받아쓰기."""
+        if audio is None:
+            device = (device_transcript or "").strip()
+            if not device:
+                raise InvalidHandoverError("녹음이나 받아쓰기 중 하나는 있어야 합니다.")
+            return device
+        if duration_sec is None:
+            raise InvalidAnswerInputError("녹음 길이(duration_sec)가 필요해요.")
+        device = (device_transcript or "").strip()
+        if self._transcriber is None:
+            if not device:
+                raise TranscriptionError("서버 음성 인식이 없어 브라우저 받아쓰기가 필요합니다")
+            return device
+        try:
+            heard = await asyncio.wait_for(
+                self._transcriber.transcribe_audio(
+                    AudioClip(audio.content, audio.filename, audio.content_type),
+                    (),
+                    duration_sec,
+                ),
+                timeout=self._stt_timeout_sec + STT_GRACE_SEC,
+            )
+        except (TranscriptionError, TimeoutError) as exc:
+            if not device:
+                raise TranscriptionError(
+                    "말한 내용을 받아쓰지 못했어요. 다시 보내 주세요."
+                ) from exc
+            logger.warning("넘겨줘 말로 고치기 음성 인식 실패 → 기기 받아쓰기(%d자)", len(device))
+            return device
+        text = " ".join(heard.split())
+        return text
+
+    async def apply_voice_edit(
+        self,
+        handover_id: str,
+        token: str | None,
+        proposal_id: str,
+    ) -> VoiceEditApplyResult:
+        """말로 고치기 제안을 반영한다."""
+        async with self._lock(handover_id):
+            handover = self.owner(handover_id, token)
+            self._writable(handover)
+            proposal = handover.voice_edit_proposal(proposal_id)
+            _check_proposal_stale(handover, proposal)
+            today = self.today(handover)
+            changes = _apply_voice_edit_drafts(handover, proposal, today)
+            proposal.applied = True
+            self._repo.save(handover)
+            task_sentences = handover.task_sentences(proposal.task_id)
+            return VoiceEditApplyResult(document_changes=changes, sentences=task_sentences)
+
+    def discard_voice_edit(
+        self,
+        handover_id: str,
+        token: str | None,
+        proposal_id: str,
+    ) -> None:
+        """말로 고치기 제안을 버린다."""
+        handover = self.owner(handover_id, token)
+        self._writable(handover)
+        handover.voice_edit_proposal(proposal_id)  # ProposalNotFoundError if missing
+        handover.voice_edit_proposals = [
+            p for p in handover.voice_edit_proposals if p.id != proposal_id
+        ]
+        self._repo.save(handover)
 
     def approve(self, handover_id: str, token: str | None, *, accept_gaps: bool) -> Handover:
         handover = self.owner(handover_id, token)
@@ -1183,3 +1395,135 @@ def _sentence_problems(
     answers = [question.turn(b.turn_id).transcript or "" for b in basis]
     pages = [page for document in handover.documents for page in document.page_texts]
     return handover_sentence_problems(text, answers, pages)
+
+
+VOICE_EDIT_AUDIO_PREFIX = "ve-a"
+"""말로 고치기 녹음 id 앞부분. 근거의 `answer_id`로 쓰여서 녹음 듣기 경로가 이 앞부분을 보고 찾아간다."""
+
+
+def _voice_edit_audio_key(handover_id: str, audio_id: str) -> str:
+    return f"{handover_id}/voice-edit-audio/{audio_id}"
+
+
+def _basis_answer_transcripts(handover: Handover, sentences: list[HandoverSentence]) -> list[str]:
+    """선택 문장들의 근거 답 전사본(중복 제거, 빈 것은 제외)."""
+    seen: set[str] = set()
+    texts: list[str] = []
+    for sentence in sentences:
+        for basis in sentence.basis:
+            if basis.answer_id in seen:
+                continue
+            seen.add(basis.answer_id)
+            answer = handover.answer(basis.answer_id)
+            if answer is not None and answer.transcript:
+                texts.append(answer.transcript)
+    return texts
+
+
+def _validate_voice_edit_sentences(
+    handover: Handover, sentence_ids: list[str]
+) -> list[HandoverSentence]:
+    """선택한 문장을 검증하고 목록을 돌려준다. 1~5개, 모두 같은 업무여야 한다."""
+    if not sentence_ids:
+        raise InvalidHandoverError("선택한 문장이 없어요.")
+    if len(sentence_ids) > 5:
+        raise InvalidHandoverError("선택한 문장은 최대 5개까지입니다.")
+    sentences = [handover.sentence(sid) for sid in sentence_ids]
+    task_ids = {s.task_id for s in sentences}
+    if len(task_ids) > 1:
+        raise InvalidHandoverError("선택한 문장이 같은 업무 안에 있어야 합니다.")
+    return sentences
+
+
+def _check_proposal_stale(handover: Handover, proposal: VoiceEditProposal) -> None:
+    """제안 때 스냅샷(before)과 현재 문장이 다르면 ProposalStaleError."""
+    for before_s in proposal.before:
+        try:
+            current = handover.sentence(before_s.id)
+        except SentenceNotFoundError as exc:
+            raise ProposalStaleError(
+                f"제안한 뒤 문장 {before_s.id}이(가) 지워졌어요. 다시 고쳐 주세요."
+            ) from exc
+        if current.text != before_s.text:
+            raise ProposalStaleError(
+                f"제안한 뒤 문장 {before_s.id}이(가) 바뀌었어요. 다시 고쳐 주세요."
+            )
+
+
+def _proposal_basis(proposal: VoiceEditProposal) -> list[SentenceBasis]:
+    """제안의 근거: 선택 문장들의 근거 합 + 말로 고치기 녹음."""
+    basis: list[SentenceBasis] = []
+    for s in proposal.before:
+        basis.extend(s.basis)
+    if proposal.audio_id is not None:
+        basis.append(
+            SentenceBasis(
+                answer_id=proposal.audio_id,
+                question_id="",
+                turn_id="",
+                quote=proposal.instruction[:100] if proposal.instruction else "",
+                start_ms=None,
+                end_ms=None,
+            )
+        )
+    return basis
+
+
+def _apply_voice_edit_drafts(
+    handover: Handover, proposal: VoiceEditProposal, today: date
+) -> DocumentChanges:
+    """말로 고치기 after 문장들을 handover에 반영하고 변화를 돌려준다."""
+    if not proposal.after:
+        for before_s in proposal.before:
+            handover.remove_sentence(before_s.id)
+        return DocumentChanges(task_id=proposal.task_id)
+
+    added_ids: list[str] = []
+    updated_ids: list[str] = []
+    first_id = proposal.before[0].id if proposal.before else None
+    fallback_section = proposal.before[0].section if proposal.before else Section.PROCEDURE
+    basis_list = _proposal_basis(proposal)
+
+    for i, draft in enumerate(proposal.after):
+        try:
+            section = Section(draft.section)
+        except ValueError:
+            section = fallback_section
+        smask = mask_text(draft.text.strip()) if draft.text.strip() else None
+        text = smask.text if smask else draft.text
+        masked = smask.masked if smask else False
+        pii_check = smask.pii_check if smask else False
+
+        if i == 0 and first_id is not None:
+            sentence = handover.sentence(first_id)
+            sentence.edited = True
+            sentence.section = section
+            sentence.text = text
+            sentence.masked = masked
+            sentence.pii_check = pii_check
+            if sentence.original_text is None:
+                sentence.original_text = proposal.before[0].text
+            sentence.basis = basis_list
+            if handover.approved:
+                sentence.changed_after_approval = True
+            updated_ids.append(first_id)
+        else:
+            new_s = HandoverSentence(
+                id=handover.new_id("s"),
+                task_id=proposal.task_id,
+                section=section,
+                text=text,
+                basis=basis_list,
+                edited=True,
+                masked=masked,
+                pii_check=pii_check,
+                changed_after_approval=handover.approved,
+                added_on=today,
+            )
+            handover.sentences.append(new_s)
+            added_ids.append(new_s.id)
+
+    for before_s in proposal.before[1:]:
+        handover.remove_sentence(before_s.id)
+
+    return DocumentChanges(task_id=proposal.task_id, added=added_ids, updated=updated_ids)

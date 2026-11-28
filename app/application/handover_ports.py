@@ -16,9 +16,11 @@ from app.domain.handover import (
     DocumentKind,
     Handover,
     HandoverDocument,
+    HandoverSentence,
     HandoverTask,
     QuestionKind,
     Section,
+    VoiceEditSentenceDraft,
 )
 
 # ── 저장소 ────────────────────────────────────────────────────────────────
@@ -199,6 +201,18 @@ class SuccessorAnswerer(Protocol):
     ) -> SuccessorReply | None: ...
 
 
+class HandoverVoiceEditor(Protocol):
+    """말로 고치기: 선택 문장·받아쓰기 → 고친 문장 목록. 판단할 수 없으면 None."""
+
+    async def rewrite(
+        self,
+        task_name: str,
+        sentences: list[HandoverSentence],
+        answer_transcripts: list[str],
+        instruction: str,
+    ) -> list[VoiceEditSentenceDraft] | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class HandoverAi:
     tasks: TaskExtractor
@@ -206,6 +220,7 @@ class HandoverAi:
     follow_up: InterviewFollowUp
     summarizer: HandoverSummarizer
     successor: SuccessorAnswerer
+    voice_editor: HandoverVoiceEditor | None = None
 
 
 # ── 음성 ──────────────────────────────────────────────────────────────────

@@ -1718,21 +1718,58 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 - 전임자가 쓴 글이라 근거 검사와 개인정보 가림을 하지 않는다(`raw`·`masked`·`pii_check`가 `false`가 된다). 화면은 "전임자 수정"으로 표시한다.
 - 빈 글이면 그 문장을 지운다(204).
 
-#### `POST /api/handovers/{id}/document/sentences/{sid}/voice-edit` → 문장 — 말로 고치기
+#### 말로 고치기 (범위 선택 + 전/후 확인)
 
-`multipart/form-data`. 고칠 문장을 먼저 고른 뒤 말한다.
+3단계로 진행한다. 제안(propose) → 확인 후 반영(apply) 또는 버리기(discard).
+
+##### `POST /api/handovers/{id}/document/voice-edit` → 201 `VoiceEditProposal` — 제안 만들기
+
+`multipart/form-data`. 1~5개 문장을 선택하고 말하면 AI가 고친 뒤 초안(제안)을 만든다. 문서는 아직 바뀌지 않는다.
 
 | 필드 | 필수 | 설명 |
 |---|---|---|
-| `audio` | ✔ | 고치는 말 녹음(예: "교통과가 아니라 주차관리과야") |
-| `device_transcript` | | 브라우저 받아쓰기(서버 인식이 없거나 실패했을 때만 사용) |
-| `client_attempt_id` | | 같은 id 재전송은 같은 결과 |
-| `duration_sec` | ✔ | 녹음 길이. 상한 없음 |
+| `sentence_ids` | ✔ | 고칠 문장 id 목록(JSON 배열 문자열, 같은 업무 1~5개) |
+| `audio` | | 고치는 말 녹음(예: "교통과가 아니라 주차관리과야") |
+| `device_transcript` | | 타자 입력 또는 브라우저 받아쓰기(audio 없을 때 필수) |
+| `client_attempt_id` | | 같은 id 재전송은 같은 결과(멱등) |
+| `duration_sec` | | 녹음 길이(초). audio가 있을 때 필수 |
 
-응답: 고친 문장(`edited: true`, `original_text`에 고치기 전 문장) + `answer_id`.
-- 고친 말은 녹음과 함께 **새 답**으로 저장되고, 그 문장의 `basis`에 더해진다(후임자도 고친 말을 들을 수 있다).
-- AI가 그 문장을 다시 정리하고 근거 검사·개인정보 가림을 거친다. 검사에서 다시 떨어지면 §8-0처럼 고친 말의 원문이 `raw: true`로 들어간다.
-- 침묵·인식 실패면 문장은 그대로 두고 422 `EMPTY_ANSWER` / 503 `TRANSCRIPTION_FAILED`(다시 말하게 한다).
+응답:
+```json
+{
+  "proposal_id": "ve-…",
+  "task_id": "t-…",
+  "instruction": "교통과가 아니라 주차관리과야",
+  "before": [{ "id": "s-…", "section": "procedure", "text": "교통과로 이관한다." }],
+  "after":  [{ "section": "procedure", "text": "주차관리과로 이관한다." }],
+  "fallback": false
+}
+```
+- `before`: 선택한 문장의 현재 스냅샷. `after`: AI가 제안한 고친 문장 목록.
+- `fallback: true`이면 고친 안을 만들지 못했다 — `after`는 `before`와 같다. 화면은 다시 말하기나 직접 고치기를 권한다.
+- 대본 모드(`AI_MODE=fake`)와 실제 AI가 실패했을 때는 "A(이/가) 아니라 B"·"A 말고 B"·"A를 B로 바꿔" 꼴의 말만 코드가 A→B로 바꾼다(바뀌면 `fallback: false`). 그 밖의 말은 `fallback: true`.
+- 오류: 422 `VALIDATION_ERROR`(문장 0개·6개 이상·다른 업무 섞임·받아쓰기 없음), 503 `TRANSCRIPTION_FAILED`, 404 `SENTENCE_NOT_FOUND`, 409 `MOVED_READ_ONLY`, 401/403.
+
+##### `POST /api/handovers/{id}/document/voice-edit/{proposal_id}/apply` → `VoiceEditApply` — 반영
+
+제안을 인수인계서에 반영한다.
+
+응답:
+```json
+{
+  "document_changes": { "task_id": "t-…", "added": [], "updated": ["s-…"], "dropped": 0, "raw": 0 },
+  "sentences": [ /* 해당 업무의 현재 문장 전체 */ ]
+}
+```
+- 반영하면 첫 번째 선택 문장의 id를 이어 쓰고(`edited: true`, `original_text`에 원래 문장), 나머지는 교체된다.
+- 근거(`basis`)는 선택 문장들의 근거 합 + 고친 말(`answer_id`가 `ve-a…`). 고친 말 녹음은 다른 답과 같은 `GET …/answers/{answer_id}/audio`로 들린다(전임자 언제나, 후임자 승인 뒤). 녹음 없이 받아쓰기만 보냈으면 404 `AUDIO_NOT_FOUND`.
+- 같은 녹음을 `GET /api/handovers/{id}/voice-edit-audio/{audio_id}`(`audio_id` = 근거의 `answer_id`)로도 받을 수 있다. 권한·오류는 위와 같다. 화면은 답 녹음 주소를 쓰면 된다.
+- 오류: 404 `PROPOSAL_NOT_FOUND`, 409 `PROPOSAL_STALE`(제안 이후 문장이 바뀜 — 다시 제안하게 한다), 401/403.
+
+##### `DELETE /api/handovers/{id}/document/voice-edit/{proposal_id}` → 204 — 버리기
+
+제안을 버린다. 문서는 바뀌지 않는다.
+- 오류: 404 `PROPOSAL_NOT_FOUND`, 401/403.
 
 #### `POST /api/handovers/{id}/document/sentences/{sid}/reask` → 201 질문 — 다시 묻게 하기
 

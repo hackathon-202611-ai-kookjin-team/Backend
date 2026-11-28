@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -21,6 +22,7 @@ from app.application.handover_ports import (
     HandoverQuestionDraft,
     HandoverQuestionWriter,
     HandoverSummarizer,
+    HandoverVoiceEditor,
     InterviewFollowUp,
     InterviewRequest,
     SentenceDraft,
@@ -29,7 +31,13 @@ from app.application.handover_ports import (
     TaskExtractor,
     UploadedDocument,
 )
-from app.domain.handover import INTERVIEW_KINDS, HandoverDocument, HandoverTask
+from app.domain.handover import (
+    INTERVIEW_KINDS,
+    HandoverDocument,
+    HandoverSentence,
+    HandoverTask,
+    VoiceEditSentenceDraft,
+)
 from app.infrastructure.ai.claude_handover import (
     basis_texts,
     document_texts,
@@ -345,3 +353,167 @@ class FallbackSuccessorAnswerer:
         if not problems2:
             return reply2
         raise _RejectedError("; ".join(problems2))
+
+
+# ── 말로 고치기 대역 ──────────────────────────────────────────────────────
+
+# "A(이/가) 아니라 B", "A 말고 B", "A를 B로 바꿔" 단순 치환 패턴
+# A·B는 낱말 하나(띄어쓰기 없는 덩어리). B 뒤의 조사·끝말(로·으로·이야·야·예요·이고…)은 떼어 낸다.
+_SUBST_END = r"(?:으로|로|이야|야|이에요|예요|입니다|이고|고|요)?(?=\s|$|[.,!?~])"
+_SUBST_PATTERNS = [
+    re.compile(r"(\S+?)(?:이|가)?\s*아니라\s*(\S+?)" + _SUBST_END),
+    re.compile(r"(\S+?)(?:은|는|을|를)?\s*말고\s*(\S+?)" + _SUBST_END),
+    re.compile(r"(\S+?)(?:을|를)\s*(\S+?)(?:으로|로)\s*바꿔"),
+]
+
+
+_JOSA_PAIRS = {
+    "이": ("이", "가"),
+    "가": ("이", "가"),
+    "을": ("을", "를"),
+    "를": ("을", "를"),
+    "은": ("은", "는"),
+    "는": ("은", "는"),
+    "과": ("과", "와"),
+    "와": ("과", "와"),
+}
+_JOSA_END = " \t\n.,!?~)"
+
+
+def _has_batchim(word: str) -> bool:
+    last = word[-1] if word else ""
+    return "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 != 0
+
+
+def _ends_with_rieul(word: str) -> bool:
+    last = word[-1] if word else ""
+    return "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 == 8
+
+
+def _swap_word(text: str, a: str, b: str) -> str:
+    """text의 첫 a를 b로 바꾸고, 바로 뒤 조사(이/가·을/를·은/는·과/와·으로/로)를 b에 맞춘다."""
+    i = text.index(a)
+    rest = text[i + len(a) :]
+    for long, short in (("으로", "로"),):
+        for josa in (long, short):
+            if rest.startswith(josa) and (len(rest) == len(josa) or rest[len(josa)] in _JOSA_END):
+                fit = short if (not _has_batchim(b) or _ends_with_rieul(b)) else long
+                return text[:i] + b + fit + rest[len(josa) :]
+    if rest[:1] in _JOSA_PAIRS and (len(rest) == 1 or rest[1] in _JOSA_END):
+        with_b, without_b = _JOSA_PAIRS[rest[0]]
+        fit = with_b if _has_batchim(b) else without_b
+        return text[:i] + b + fit + rest[1:]
+    return text[:i] + b + rest
+
+
+def _simple_substitute(text: str, instruction: str) -> str | None:
+    """단순 치환 패턴으로 A→B 교체. 패턴이 맞지 않거나 A가 없으면 None."""
+    for pattern in _SUBST_PATTERNS:
+        m = pattern.search(instruction)
+        if m:
+            a, b = m.group(1).strip(), m.group(2).strip()
+            if a and b and a != b and a in text:
+                return _swap_word(text, a, b)
+    return None
+
+
+class ScriptedVoiceEditor:
+    """`HandoverVoiceEditor` 대본 대역: 단순 치환 패턴으로 A→B 교체.
+    패턴이 맞지 않으면 원래 문장 그대로 + `fallback=True` 신호(None 반환)."""
+
+    async def rewrite(
+        self,
+        task_name: str,
+        sentences: list[HandoverSentence],
+        answer_transcripts: list[str],
+        instruction: str,
+    ) -> list[VoiceEditSentenceDraft] | None:
+        # 고친 말만 본다. 근거 답을 이어 붙이면 B가 답 글까지 넘어가 문장이 망가진다.
+        result = []
+        changed = False
+        for s in sentences:
+            new_text = _simple_substitute(s.text, instruction)
+            if new_text is not None:
+                result.append(VoiceEditSentenceDraft(section=s.section.value, text=new_text))
+                changed = True
+            else:
+                result.append(VoiceEditSentenceDraft(section=s.section.value, text=s.text))
+        return result if changed else None
+
+
+class VoiceEditorDrafter(Protocol):
+    async def rewrite(
+        self,
+        task_name: str,
+        sentences: list[HandoverSentence],
+        answer_transcripts: list[str],
+        instruction: str,
+    ) -> list[VoiceEditSentenceDraft] | None: ...
+
+
+class FallbackVoiceEditor:
+    """`HandoverVoiceEditor`: 실제 AI 고치기 → 근거 검사 → 걸리면 한 번 다시 → 그래도면 대역.
+    실제 AI가 None이면 대역(단순 치환). 시간 초과·예외 → 대역."""
+
+    def __init__(
+        self,
+        live: VoiceEditorDrafter,
+        fallback: HandoverVoiceEditor,
+        *,
+        timeout_sec: float,
+        validate: Callable[[str, Sequence[str], Sequence[str]], list[str]] | None = None,
+    ) -> None:
+        self._live = live
+        self._fallback = fallback
+        self._timeout = timeout_sec
+        self._validate = validate
+
+    async def rewrite(
+        self,
+        task_name: str,
+        sentences: list[HandoverSentence],
+        answer_transcripts: list[str],
+        instruction: str,
+    ) -> list[VoiceEditSentenceDraft] | None:
+        try:
+            result = await asyncio.wait_for(
+                self._attempt(task_name, sentences, answer_transcripts, instruction),
+                self._timeout,
+            )
+        except _RejectedError:
+            result = None
+        except Exception as exc:
+            logger.warning("넘겨줘 말로 고치기 실패(%s) → 대본 대역", _why(exc))
+            result = None
+        if result is not None:
+            return result
+        return await self._fallback.rewrite(task_name, sentences, answer_transcripts, instruction)
+
+    async def _attempt(
+        self,
+        task_name: str,
+        sentences: list[HandoverSentence],
+        answer_transcripts: list[str],
+        instruction: str,
+    ) -> list[VoiceEditSentenceDraft] | None:
+        started = time.monotonic()
+        problems: list[str] = []
+        all_sources = [s.text for s in sentences] + answer_transcripts + [instruction]
+        for _ in range(2):
+            result = await self._live.rewrite(task_name, sentences, answer_transcripts, instruction)
+            if result is None:
+                return None
+            if self._validate is not None:
+                new_problems: list[str] = []
+                for draft in result:
+                    new_problems.extend(
+                        self._validate(draft.text, [instruction, *answer_transcripts], all_sources)
+                    )
+                if new_problems:
+                    logger.info("넘겨줘 말로 고치기 검사에 걸림: %s", new_problems)
+                    problems = new_problems
+                    if time.monotonic() - started > self._timeout / 2:
+                        raise _RejectedError("; ".join(problems))
+                    continue
+            return result
+        raise _RejectedError("; ".join(problems))
