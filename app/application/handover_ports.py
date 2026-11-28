@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.domain.handover import (
+    DocumentBlock,
     DocumentKind,
     Handover,
     HandoverDocument,
@@ -49,6 +50,34 @@ class HandoverRepository(Protocol):
     def put_file(self, key: str, file: StoredFile) -> None: ...
 
     def get_file(self, key: str) -> StoredFile | None: ...
+
+
+# ── 문서 쪽 그림 ──────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class ConvertedDocument:
+    """문서 하나를 쪽 그림으로 바꾼 결과. 쪽 수 = `len(page_texts)`."""
+
+    page_texts: tuple[str, ...]  # 쪽마다 글자(1쪽이 [0])
+    blocks: tuple[DocumentBlock, ...] = ()  # 모든 쪽의 글 블록(상자는 0~1 비율)
+
+    @property
+    def pages(self) -> int:
+        return len(self.page_texts)
+
+
+class DocumentPages(Protocol):
+    """문서 바이트 → 쪽 글자·글 블록. 쪽 그림은 `key`로 보관소에 두고 `image`로 꺼낸다.
+
+    깨진 파일·지원 안 하는 형식·변환기 없음이면 `convert`가 None을 돌려준다(예외를 내지 않는다).
+    """
+
+    async def convert(self, key: str, name: str, content: bytes) -> ConvertedDocument | None: ...
+
+    def image(self, key: str, page: int, width: int | None = None) -> bytes | None:
+        """`page`는 1부터. 없으면 None."""
+        ...
 
 
 # ── AI ────────────────────────────────────────────────────────────────────

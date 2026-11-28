@@ -20,12 +20,14 @@ from typing import NoReturn
 from app.application.errors import (
     AudioNotFoundError,
     InvalidAnswerInputError,
+    PageNotFoundError,
     SourceUnavailableError,
     SpeechNotAvailableError,
     TranscriptionError,
 )
 from app.application.handover_ports import (
     BasisDraft,
+    DocumentPages,
     DocumentSentence,
     HandoverAi,
     HandoverDemoPack,
@@ -50,6 +52,7 @@ from app.domain.handover import (
     DemoOnlyError,
     DocumentChanges,
     DocumentKind,
+    DocumentStatus,
     Handover,
     HandoverAnswer,
     HandoverDocument,
@@ -152,8 +155,10 @@ class HandoverService:
         clock: Clock,
         ids: IdGenerator,
         tokens: TokenGenerator,
+        pages: DocumentPages | None = None,
     ) -> None:
         self._repo = repository
+        self._pages = pages  # 문서 → 쪽 그림·쪽 글자. None이면 바꾸지 않는다(pages 0, ready)
         self._ai = ai
         self._demo = demo
         self._clock = clock
@@ -222,8 +227,9 @@ class HandoverService:
             owner_token=self._tokens.new_token(),
             successor_token=self._tokens.new_token(),
         )
-        for doc in command.documents:
-            self._add_document(handover, doc.name, doc.kind, doc.content, doc.content_type)
+        await self._add_documents(
+            handover, [(d.name, d.kind, d.content, d.content_type) for d in command.documents]
+        )
         source = TaskSource.MANUAL
         if not names:
             uploaded = [UploadedDocument(d.name, d.kind, d.content) for d in command.documents]
@@ -237,20 +243,60 @@ class HandoverService:
         self._repo.add(handover)
         return handover
 
-    def _add_document(
-        self, handover: Handover, name: str, kind: DocumentKind, content: bytes, content_type: str
-    ) -> HandoverDocument:
-        doc_id = handover.new_id("d")
-        doc = HandoverDocument(
-            id=doc_id,
-            key=f"{handover.id}/documents/{doc_id}",
-            name=name,
-            kind=kind,
-            content_type=content_type,
-        )
-        self._repo.put_file(doc.key, StoredFile(content, name, content_type))
-        handover.documents.append(doc)
-        return doc
+    async def _add_documents(
+        self, handover: Handover, files: Sequence[tuple[str, DocumentKind, bytes, str]]
+    ) -> list[HandoverDocument]:
+        """문서를 넣고 쪽 그림으로 바꾼다(문서끼리 함께). 못 바꾼 문서만 failed로 두고 나머지는 계속한다."""
+        docs = []
+        for name, kind, content, content_type in files:
+            doc_id = handover.new_id("d")
+            doc = HandoverDocument(
+                id=doc_id,
+                key=f"{handover.id}/documents/{doc_id}",
+                name=name,
+                kind=kind,
+                content_type=content_type,
+            )
+            self._repo.put_file(doc.key, StoredFile(content, name, content_type))
+            handover.documents.append(doc)
+            docs.append(doc)
+        if self._pages is not None and docs:
+            pages = self._pages
+            results = await asyncio.gather(
+                *(
+                    pages.convert(doc.key, doc.name, f[2])
+                    for doc, f in zip(docs, files, strict=True)
+                )
+            )
+            for doc, converted in zip(docs, results, strict=True):
+                if converted is None or converted.pages == 0:
+                    doc.status = DocumentStatus.FAILED
+                    continue
+                doc.status = DocumentStatus.READY
+                doc.pages = converted.pages
+                doc.page_texts = list(converted.page_texts)
+                doc.blocks = list(converted.blocks)
+        return docs
+
+    def page_image(
+        self,
+        handover_id: str,
+        token: str | None,
+        document_id: str,
+        page: int,
+        width: int | None = None,
+    ) -> bytes:
+        """문서 쪽 그림: 전임자는 언제나, 후임자는 승인 뒤. 없는 문서·쪽·변환 실패 문서는 404."""
+        handover, role = self._role(handover_id, token)
+        if role is Role.SUCCESSOR and not handover.approved:
+            raise NotApprovedYetError("아직 전임자가 확인 중이에요")
+        doc = next((d for d in handover.documents if d.id == document_id), None)
+        if doc is None or doc.status is not DocumentStatus.READY or not 1 <= page <= doc.pages:
+            raise PageNotFoundError(f"문서 {document_id}에 {page}쪽이 없습니다")
+        png = self._pages.image(doc.key, page, width) if self._pages is not None else None
+        if png is None:
+            raise PageNotFoundError(f"문서 {document_id} {page}쪽 그림이 보관소에 없습니다")
+        return png
 
     def change_plan(self, handover_id: str, token: str | None, per_day: int) -> Handover:
         handover = self.owner(handover_id, token)
@@ -414,7 +460,7 @@ class HandoverService:
         self._repo.save(handover)
         return handover
 
-    def seed(self, *, reset: bool = False) -> SeedResult:
+    async def seed(self, *, reset: bool = False) -> SeedResult:
         """demo.json으로 시연 인수인계를 만든다. 이미 있으면 그대로, `reset`이면 시드가 만든 것만 바꿔 끼운다."""
         existing = self._repo.find_demo_seed()
         if existing is not None and not reset:
@@ -424,11 +470,11 @@ class HandoverService:
             raise SourceUnavailableError("넘겨줘 시연 데이터(demo.json)를 찾지 못했어요.")
         if existing is not None:
             self._repo.remove(existing.id)
-        handover = self._seeded(pack)
+        handover = await self._seeded(pack)
         self._repo.add(handover)
         return SeedResult(handover=handover, created=True)
 
-    def _seeded(self, pack: HandoverDemoPack) -> Handover:
+    async def _seeded(self, pack: HandoverDemoPack) -> Handover:
         """1일차 = 시드한 날의 이틀 전. 1·2일차 답과 문장을 기록해, 오늘이 3일차가 되게 한다."""
         now = self._clock.now()
         day1 = self.real_today() - timedelta(days=2)
@@ -445,12 +491,19 @@ class HandoverService:
             started_on=day1,
             questions_per_day=pack.questions_per_day or DEFAULT_PER_DAY,
         )
-        doc_ids: dict[str, str] = {}
-        for d in pack.documents:
-            content_type = mimetypes.guess_type(d.file)[0] or "application/octet-stream"
-            doc_ids[d.key] = self._add_document(
-                handover, d.name, d.kind, d.content, content_type
-            ).id
+        added = await self._add_documents(
+            handover,
+            [
+                (
+                    d.name,
+                    d.kind,
+                    d.content,
+                    mimetypes.guess_type(d.file)[0] or "application/octet-stream",
+                )
+                for d in pack.documents
+            ],
+        )
+        doc_ids = {d.key: doc.id for d, doc in zip(pack.documents, added, strict=True)}
         task_ids: dict[str, str] = {}
         for i, t in enumerate(pack.tasks, start=1):
             task = HandoverTask(id=handover.new_id("t"), name=t.name, order=i)
@@ -646,13 +699,20 @@ def _new_question(
 
 
 def _anchor(handover: Handover, document_id: str, page: int, excerpt: str) -> QuestionAnchor:
+    """짚을 곳. 그 쪽에서 인용이 든 글 블록을 찾으면 상자를 채우고, 못 찾으면 box는 None."""
     doc = next(d for d in handover.documents if d.id == document_id)
-    return QuestionAnchor(
+    anchor = QuestionAnchor(
         document_id=document_id,
         page=page,
         excerpt=excerpt,
         label=f"{PurePath(doc.name).stem} {page}쪽",
     )
+    found = doc.find_block(page, excerpt)
+    if found is not None:
+        anchor.block = found.block
+        anchor.box = found.box
+        anchor.region_kind = found.kind
+    return anchor
 
 
 def _questions_from_drafts(

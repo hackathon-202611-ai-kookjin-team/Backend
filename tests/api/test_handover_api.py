@@ -443,7 +443,9 @@ def test_create_from_documents(client: TestClient) -> None:
         (TASK_1, "document"),
         (TASK_2, "document"),
     ]
-    assert known["documents"][0]["kind"] == "manual" and known["documents"][0]["status"] == "ready"
+    # 가짜 PDF 바이트라 쪽 그림으로 바꾸지 못한다: 그 문서만 failed, 만들기·업무 뽑기는 계속(SPEC §7)
+    assert known["documents"][0]["kind"] == "manual"
+    assert known["documents"][0]["status"] == "failed" and known["documents"][0]["pages"] == 0
 
     started = client.post(
         f"/api/handovers/{known['id']}/start", headers=auth(known["owner_token"])

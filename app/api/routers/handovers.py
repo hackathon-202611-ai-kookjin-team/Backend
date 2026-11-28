@@ -141,6 +141,9 @@ def question_out(handover: Handover, question: HandoverQuestion) -> s.TodayQuest
             document_id=anchor.document_id,
             page=anchor.page,
             block=anchor.block,
+            region_kind=anchor.region_kind
+            if anchor.region_kind in ("text", "table", "figure")
+            else "text",
             box=list(anchor.box) if anchor.box else None,
             label=anchor.label,
             excerpt=anchor.excerpt,
@@ -487,7 +490,7 @@ async def seed_handover(
 ) -> s.HandoverOut:
     """시연 인수인계(1·2일차 답이 채워진 채, 오늘 = 3일차). 이미 있으면 그대로(200). 토큰 포함."""
     service = container.handover
-    result = service.seed(reset=reset)
+    result = await service.seed(reset=reset)
     if not result.created:
         response.status_code = 200
     return handover_out(service, result.handover, reveal_tokens=True)
