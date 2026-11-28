@@ -182,6 +182,10 @@ class InvalidHandoverError(DomainError):
     """인수인계를 만들거나 바꿀 수 없는 입력. 메시지는 사용자용 문장."""
 
 
+class MovedReadOnlyError(DomainError):
+    """발령 뒤(`moved` 단계)에 전임자가 쓰기를 시도했다(§8-2·§8-8)."""
+
+
 # ── 엔티티 ────────────────────────────────────────────────────────────────
 
 

@@ -77,7 +77,11 @@ from app.application.use_cases.submit_turn_answer import SubmitTurnAnswer
 from app.application.use_cases.usage import GetUsage
 from app.config import AiMode, Settings
 from app.domain.answer import AnswerRules
-from app.domain.grounding import handover_follow_up_problems, handover_sentence_problems
+from app.domain.grounding import (
+    handover_follow_up_problems,
+    handover_question_problems,
+    handover_sentence_problems,
+)
 from app.domain.session import AnswerHandling, SessionMode
 from app.infrastructure.ai.claude_client import ClaudeJsonClient
 from app.infrastructure.ai.claude_evaluator import ClaudeAnswerEvaluator
@@ -510,6 +514,7 @@ def _live_handover_ai(
             ClaudeQuestionWriter(claude, model=settings.question_model),
             scripted.questions,
             timeout_sec=settings.handover_questions_timeout_sec,
+            validate=handover_question_problems,  # 근거 검사: 짚은 쪽 글자에 없는 사실이 든 질문은 버리고 대역으로 채움
         ),
         follow_up=FallbackInterviewFollowUp(
             ClaudeInterviewFollowUp(claude, model=settings.follow_up_model),
