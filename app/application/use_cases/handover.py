@@ -326,6 +326,41 @@ class HandoverService:
             raise PageNotFoundError(f"문서 {document_id} {page}쪽 그림이 보관소에 없습니다")
         return png
 
+    def skip(
+        self,
+        handover_id: str,
+        token: str | None,
+        question_id: str,
+        reason: str,
+    ) -> HandoverQuestion:
+        handover = self.owner(handover_id, token)
+        today = self.today(handover)
+        question = handover.skip(question_id, reason, today)
+        if reason == "not_applicable":
+            turn = question.turns[0] if question.turns else None
+            if turn is not None:
+                answer = HandoverAnswer(
+                    id=handover.new_id("a"),
+                    question_id=question.id,
+                    turn_id=turn.id,
+                    transcript="해당 없음",
+                    answered_at=self._clock.now(),
+                )
+                handover.answers.append(answer)
+                turn.transcript = "해당 없음"
+                turn.answer_id = answer.id
+                turn_index = question.turn_index(turn.id)
+                drafts = [
+                    SentenceDraft(
+                        section_for(question.kind),
+                        NONE_SENTENCE,
+                        (BasisDraft(turn_index, "해당 없음"),),
+                    )
+                ]
+                _apply_sentences(handover, question, turn_index, drafts, today)
+        self._repo.save(handover)
+        return question
+
     def change_plan(self, handover_id: str, token: str | None, per_day: int) -> Handover:
         handover = self.owner(handover_id, token)
         handover.change_plan(per_day, self.today(handover))
