@@ -9,6 +9,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+# 넘겨줘 한글(HWPX) 내보내기는 rhwp 엔진(tools/hwpx_engine/build.mjs)을 node로 돌린다
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /srv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1
@@ -16,6 +18,9 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY app ./app
+COPY tools/hwpx_engine ./tools/hwpx_engine
+# rhwp 런타임(wasm 약 12MB)은 git에 없어서 이미지에 넣지 않고 이 경로에 읽기 전용으로 붙인다(deploy/compose.yaml)
+ENV SEOLMYEONG_HANDOVER_HWPX_RUNTIME_DIR=/opt/rhwp-runtime
 
 # 인수인계·올린 문서·녹음·쪽 그림·읽어 준 소리와 AI 사용량 기록은 볼륨(/data)에 둔다
 ENV NEOMGYEOJWO_DATA_DIR=/data/store \
