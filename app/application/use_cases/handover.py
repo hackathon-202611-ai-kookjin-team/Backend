@@ -36,6 +36,7 @@ from app.application.handover_ports import (
     HandoverAi,
     HandoverDemoPack,
     HandoverDemoSource,
+    HandoverExporter,
     HandoverFollowUpDraft,
     HandoverQuestionDraft,
     HandoverRepository,
@@ -65,6 +66,7 @@ from app.domain.handover import (
     DocumentChanges,
     DocumentKind,
     DocumentStatus,
+    ExportUnavailableError,
     Handover,
     HandoverAnswer,
     HandoverDocument,
@@ -89,6 +91,7 @@ from app.domain.handover import (
     Turn,
     TurnKind,
     check_departure,
+    handover_to_blocks,
     is_none_answer,
     section_for,
 )
@@ -180,6 +183,7 @@ class HandoverService:
         transcriber: AnswerTranscriber | None = None,
         voice: QuestionVoice | None = None,
         stt_timeout_sec: float = 8.0,
+        exporter: HandoverExporter | None = None,
     ) -> None:
         self._repo = repository
         self._pages = pages  # 문서 → 쪽 그림·쪽 글자. None이면 바꾸지 않는다(pages 0, ready)
@@ -192,6 +196,7 @@ class HandoverService:
         self._transcriber = transcriber  # None: 서버 음성 인식 없음 → 브라우저 받아쓰기만
         self._voice = voice  # None: 읽어 주기 없음 → 늘 404
         self._stt_timeout_sec = stt_timeout_sec
+        self._exporter = exporter  # None: HWPX 내보내기 없음 → ExportUnavailableError
 
     # ── 날짜·불러오기·토큰 ──
     def real_today(self) -> date:
@@ -695,6 +700,17 @@ class HandoverService:
         handover.approve(accept_gaps=accept_gaps, now=self._clock.now())
         self._repo.save(handover)
         return handover
+
+    async def export_hwpx(self, handover_id: str, token: str | None) -> bytes:
+        """HWPX 내보내기: 전임자는 항상, 후임자는 승인 뒤만."""
+        handover, role = self._role(handover_id, token)
+        if role is Role.SUCCESSOR and not handover.approved:
+            raise NotApprovedYetError("아직 전임자가 확인 중이에요")
+        if self._exporter is None:
+            raise ExportUnavailableError("HWPX 내보내기 엔진이 연결되지 않았어요.")
+        today = self.today(handover)
+        blocks = handover_to_blocks(handover, today)
+        return await self._exporter.export_hwpx(blocks)
 
     # ── 시연 ──
     def next_day(self, handover_id: str, token: str | None) -> Handover:
