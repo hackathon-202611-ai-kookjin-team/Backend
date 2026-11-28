@@ -14,6 +14,7 @@ import anthropic
 import httpx
 import openai
 
+from app.application.handover_ports import DocumentPages
 from app.application.ports import (
     AiToolkit,
     AnswerEvaluator,
@@ -137,6 +138,7 @@ from app.infrastructure.persistence import (
 from app.infrastructure.recording_store import FfmpegRemuxer, FileRecordingStore
 from app.infrastructure.sources.github import GithubLimits, GithubRepoLoader
 from app.infrastructure.sources.pages.convert import OfficeConverter
+from app.infrastructure.sources.pages.handover_pages import PdfDocumentPages
 from app.infrastructure.sources.pages.loader import (
     HandwritingReader,
     PageDocumentReader,
@@ -457,9 +459,19 @@ def build_stores(settings: Settings) -> _Stores:
     )
 
 
-def build_handover(clock: Clock | None = None, demo_dir: Path | None = None) -> HandoverService:
-    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). 실제 AI·파일 저장소는 다음 작업에서 끼운다."""
+def build_handover(
+    clock: Clock | None = None,
+    demo_dir: Path | None = None,
+    *,
+    pages: DocumentPages | None = None,
+) -> HandoverService:
+    """넘겨줘 서비스: 메모리 저장소 + 대본 대역(demo.json). 실제 AI·파일 저장소는 다음 작업에서 끼운다.
+
+    `pages`(문서 → 쪽 그림)를 주지 않으면 메모리 쪽 그림 보관소 + 기본 LibreOffice 변환기를 쓴다.
+    """
     demo = HandoverDemoLoader(demo_dir)
+    if pages is None:
+        pages = PdfDocumentPages(InMemoryPageImageStore(), OfficeConverter())
     return HandoverService(
         repository=InMemoryHandoverRepository(),
         ai=scripted_handover_ai(demo),
@@ -467,6 +479,7 @@ def build_handover(clock: Clock | None = None, demo_dir: Path | None = None) -> 
         clock=clock or SystemClock(),
         ids=RandomIdGenerator(),
         tokens=SecureTokenGenerator(),
+        pages=pages,
     )
 
 
@@ -722,6 +735,16 @@ def build_container(settings: Settings) -> Container:
             ids=ids,
             clock=clock,
         ),
-        handover=build_handover(clock),
+        handover=build_handover(
+            clock,
+            pages=PdfDocumentPages(
+                page_images,
+                OfficeConverter(
+                    soffice_path=settings.soffice_path, timeout_sec=settings.convert_timeout_sec
+                ),
+                long_side_px=settings.page_render_px,
+                max_pages=settings.max_pages,
+            ),
+        ),
         warnings=tuple(warnings),
     )

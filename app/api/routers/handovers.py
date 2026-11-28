@@ -141,6 +141,9 @@ def question_out(handover: Handover, question: HandoverQuestion) -> s.TodayQuest
             document_id=anchor.document_id,
             page=anchor.page,
             block=anchor.block,
+            region_kind=anchor.region_kind
+            if anchor.region_kind in ("text", "table", "figure")
+            else "text",
             box=list(anchor.box) if anchor.box else None,
             label=anchor.label,
             excerpt=anchor.excerpt,
@@ -347,6 +350,29 @@ async def get_handover(
     return handover_out(service, service.owner(handover_id, _token(request)))
 
 
+@router.get(
+    "/handovers/{handover_id}/documents/{document_id}/pages/{page}.png",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}, "description": "문서 쪽 그림"}},
+)
+async def get_document_page(
+    *,
+    handover_id: str,
+    document_id: str,
+    page: int,
+    request: Request,
+    container: ContainerDep,
+    w: Annotated[int | None, Query(ge=360, le=2000, description="너비(px)")] = None,
+) -> Response:
+    """문서 쪽 그림(PNG). 전임자, 또는 승인 뒤 후임자. `<img>`는 `?token=`, 목록 썸네일은 `?w=360`."""
+    png = container.handover.page_image(handover_id, _token(request), document_id, page, w)
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400, immutable"},
+    )
+
+
 @router.put("/handovers/{handover_id}/plan", response_model=s.HandoverOut)
 async def put_plan(
     handover_id: str, body: s.PlanIn, request: Request, container: ContainerDep
@@ -487,7 +513,7 @@ async def seed_handover(
 ) -> s.HandoverOut:
     """시연 인수인계(1·2일차 답이 채워진 채, 오늘 = 3일차). 이미 있으면 그대로(200). 토큰 포함."""
     service = container.handover
-    result = service.seed(reset=reset)
+    result = await service.seed(reset=reset)
     if not result.created:
         response.status_code = 200
     return handover_out(service, result.handover, reveal_tokens=True)

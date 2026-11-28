@@ -95,7 +95,7 @@ class AnchorOut(BaseModel):
     document_id: str
     page: int
     block: int | None
-    region_kind: Literal["text"] = "text"
+    region_kind: Literal["text", "table", "figure"] = "text"
     box: list[float] | None
     label: str
     excerpt: str

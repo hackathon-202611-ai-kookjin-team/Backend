@@ -185,6 +185,28 @@ class InvalidHandoverError(DomainError):
 # ── 엔티티 ────────────────────────────────────────────────────────────────
 
 
+Box = tuple[float, float, float, float]  # 쪽 크기에 대한 0~1 비율(x0, y0, x1, y1), 왼쪽 위 원점
+MAX_JOINED_BLOCKS = 3  # 인용이 이어진 블록에 걸치면 이만큼까지 합쳐 본다
+
+
+@dataclass(slots=True)
+class DocumentBlock:
+    """쪽 그림 변환이 찾은 글 블록(문단·표·그림) 하나. 질문이 짚는 곳의 상자가 된다."""
+
+    page: int = 1  # 1부터
+    block: int = 1  # 그 쪽 안에서 1부터
+    kind: str = "text"  # text | table | figure
+    box: Box = (0.0, 0.0, 1.0, 1.0)
+    text: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class BlockMatch:
+    block: int
+    kind: str
+    box: Box
+
+
 @dataclass(slots=True)
 class HandoverDocument:
     """올린 문서의 메타 정보. 바이트는 저장소에 `key`로 따로 둔다."""
@@ -198,6 +220,24 @@ class HandoverDocument:
     status: DocumentStatus = DocumentStatus.READY
     # 쪽마다 글자(1쪽이 [0]). 쪽 그림 변환이 채우고, 질문 만들기·근거 검사가 읽는다
     page_texts: list[str] = field(default_factory=list)
+    # 쪽 그림 변환이 찾은 글 블록(모든 쪽). 질문의 짚을 곳 상자를 정할 때 쓴다
+    blocks: list[DocumentBlock] = field(default_factory=list)
+
+    def find_block(self, page: int, excerpt: str) -> BlockMatch | None:
+        """그 쪽에서 `excerpt`가 들어 있는 블록. 띄어쓰기·줄바꿈은 무시하고, 한 블록에 없으면
+        이어진 블록 2~3개를 합쳐 본다(상자도 합친다). 못 찾으면 None."""
+        needle = _compact(excerpt)
+        if not needle:
+            return None
+        mine = sorted((b for b in self.blocks if b.page == page), key=lambda b: b.block)
+        for size in range(1, MAX_JOINED_BLOCKS + 1):
+            for start in range(len(mine) - size + 1):
+                run = mine[start : start + size]
+                if needle in "".join(_compact(b.text) for b in run):
+                    first = run[0]
+                    kind = first.kind if size == 1 else "text"
+                    return BlockMatch(block=first.block, kind=kind, box=_union(b.box for b in run))
+        return None
 
 
 @dataclass(slots=True)
@@ -218,6 +258,7 @@ class QuestionAnchor:
     label: str = ""
     block: int | None = None
     box: tuple[float, float, float, float] | None = None
+    region_kind: str = "text"  # 짚은 블록의 종류: text | table | figure
 
 
 @dataclass(slots=True)
@@ -652,6 +693,20 @@ def is_none_answer(text: str) -> bool:
 
 
 NONE_SENTENCE = "없음(전임자 답)"
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _union(boxes: Iterable[Box]) -> Box:
+    listed = list(boxes)
+    return (
+        min(b[0] for b in listed),
+        min(b[1] for b in listed),
+        max(b[2] for b in listed),
+        max(b[3] for b in listed),
+    )
 
 
 def _same(given: bytes, expected: str) -> bool:
