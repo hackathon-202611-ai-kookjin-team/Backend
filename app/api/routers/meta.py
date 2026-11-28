@@ -30,6 +30,7 @@ def health(container: ContainerDep) -> s.HealthOut:
             transcriber=status.transcriber,
             style_detector=status.style_detector,
             speech=status.speech,
+            handover=status.handover,
         ),
         auth=s.HealthAuthOut(
             professor_token_required=container.settings.professor_token is not None,

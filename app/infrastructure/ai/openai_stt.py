@@ -14,13 +14,14 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import openai
 
 from app.application.errors import TranscriptionError
-from app.application.ports import TranscriptionRequest, UsageLedger
+from app.application.ports import AudioClip, TranscriptionRequest, UsageLedger
 from app.domain.glossary import Glossary
 from app.domain.usage import OPENAI, UsageEntry
 
@@ -38,9 +39,13 @@ _KEYWORD_FORBIDDEN = re.compile(r"[<>\r\n]")
 
 def keywords(glossary: Glossary) -> list[str]:
     """`keywords`로 보낼 용어(제출물의 낱말·식별자). 꺾쇠·줄바꿈이 든 것은 API가 거절하므로 뺀다."""
-    return [
-        term for term in glossary.terms if len(term) >= 2 and not _KEYWORD_FORBIDDEN.search(term)
-    ][:MAX_KEYWORDS]
+    return clean_keywords(glossary.terms)
+
+
+def clean_keywords(terms: Sequence[str]) -> list[str]:
+    return [term for term in terms if len(term) >= 2 and not _KEYWORD_FORBIDDEN.search(term)][
+        :MAX_KEYWORDS
+    ]
 
 
 def plausible(text: str, duration_sec: float | None) -> bool:
@@ -72,15 +77,14 @@ class OpenAISpeechTranscriber:
         self._ledger = ledger
         self._timeout = timeout_sec
 
-    def _params(self, request: TranscriptionRequest) -> dict[str, Any]:
-        audio = request.audio
+    def _params(self, audio: AudioClip, terms: Sequence[str]) -> dict[str, Any]:
         params: dict[str, Any] = {
             "model": self._model,
             "file": (audio.filename, audio.content, audio.content_type),
         }
         if self._model.startswith(KEYWORD_MODEL_PREFIX):
             params["languages"] = ["ko"]
-            terms = keywords(request.glossary)
+            terms = clean_keywords(terms)
             if terms:
                 params["keywords"] = terms
         else:
@@ -88,11 +92,11 @@ class OpenAISpeechTranscriber:
         return params
 
     def _record(
-        self, request: TranscriptionRequest, usage: Any, started: float, error: str = ""
+        self, duration_sec: float | None, usage: Any, started: float, error: str = ""
     ) -> None:
         if self._ledger is None:
             return
-        seconds = float(getattr(usage, "seconds", 0) or 0) or float(request.duration_sec or 0)
+        seconds = float(getattr(usage, "seconds", 0) or 0) or float(duration_sec or 0)
         self._ledger.record(
             UsageEntry(
                 at=datetime.now(UTC),
@@ -109,27 +113,35 @@ class OpenAISpeechTranscriber:
         )
 
     async def transcribe(self, request: TranscriptionRequest) -> str:
+        return await self.transcribe_audio(
+            request.audio, keywords(request.glossary), request.duration_sec
+        )
+
+    async def transcribe_audio(
+        self, audio: AudioClip, terms: Sequence[str], duration_sec: float | None
+    ) -> str:
+        """녹음 하나를 받아쓴다(용어 힌트는 `keywords`로만). 넘겨줘 답하기도 이 길을 쓴다."""
         started = time.perf_counter()
         client = self._client.with_options(timeout=self._timeout, max_retries=0)
         try:
-            result = await client.audio.transcriptions.create(**self._params(request))
+            result = await client.audio.transcriptions.create(**self._params(audio, terms))
         except openai.OpenAIError as exc:
             name = exc.__class__.__name__
-            self._record(request, None, started, error=name)
+            self._record(duration_sec, None, started, error=name)
             raise TranscriptionError(f"음성 인식 실패: {name}") from exc
         finally:
             logger.info(
                 "STT model=%s %.0fms bytes=%d",
                 self._model,
                 (time.perf_counter() - started) * 1000,
-                len(request.audio.content),
+                len(audio.content),
             )
-        self._record(request, getattr(result, "usage", None), started)
+        self._record(duration_sec, getattr(result, "usage", None), started)
         text = str(result.text or "").strip()
-        if not plausible(text, request.duration_sec):
+        if not plausible(text, duration_sec):
             logger.warning(
                 "음성 인식 결과를 버립니다(녹음 %.1f초에 %d자, 한글 %s): %r",
-                request.duration_sec or 0,
+                duration_sec or 0,
                 len(text),
                 bool(_HANGUL.search(text)),
                 text[:80],

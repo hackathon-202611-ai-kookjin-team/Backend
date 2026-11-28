@@ -21,6 +21,15 @@ def test_tokens_in_urls_are_masked_and_the_rest_is_kept() -> None:
     assert redact_tokens("/api/sessions?assignment_id=a1") == "/api/sessions?assignment_id=a1"
 
 
+def test_handover_token_in_urls_is_masked() -> None:
+    """넘겨줘 녹음·쪽 그림 주소의 `?token=`도 가린다. 다른 이름 끝의 token(예: x_token)은 그대로 둔다."""
+    assert redact_tokens("/api/handovers/h1/answers/a1/audio?token=own-er_1") == (
+        "/api/handovers/h1/answers/a1/audio?token=***"
+    )
+    assert redact_tokens("/api/handovers/h1/x?v=2&token=abc") == "/api/handovers/h1/x?v=2&token=***"
+    assert redact_tokens("/api/x?upload_token=keep") == "/api/x?upload_token=keep"
+
+
 def test_the_access_logger_never_writes_a_token(caplog: pytest.LogCaptureFixture) -> None:
     make_client()  # 앱을 만들면 필터가 붙는다
     make_client()

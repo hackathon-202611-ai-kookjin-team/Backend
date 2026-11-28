@@ -178,7 +178,8 @@ PC:  GET  /api/sessions/{id}  ─▶ channels 상태로 연결 끊김 표시
     "evaluator": "fake",
     "transcriber": "fake",
     "style_detector": "rules",
-    "speech": "off"
+    "speech": "off",
+    "handover": "fake"
   },
   "typed_answers_allowed": { "live": true, "demo": true },
   "demo_answers": "scripted",
@@ -186,7 +187,7 @@ PC:  GET  /api/sessions/{id}  ─▶ channels 상태로 연결 끊김 표시
   "warnings": ["교수 토큰 미설정: 교수용 API(리포트·판정·과제 관리)가 누구에게나 열려 있어요. …"]
 }
 ```
-`ai.speech`는 질문 읽어 주기(음성 합성): `live`면 턴마다 `speech_url`이 오고, `off`면 모두 `null`이다(§4 "질문 읽어 주기"). `ai.*`는 실제로 붙은 어댑터(`live`/`fake`). `typed_answers_allowed`로 타이핑 입력칸 노출 여부를 정한다 — **실제 시험(`SEOLMYEONG_AI_MODE=live`)의 live 세션은 기본 `false`**이고 `SEOLMYEONG_TYPED_FALLBACK=true`로 명시할 때만 `true`다(음성 인식 키가 없다고 열리지 않는다). 개발 서버(`AI_MODE=fake`)와 대본으로 도는 체험 세션(`demo` 칸)은 `true`. **세션마다의 참값은 그 세션 응답의 `typed_answers_allowed`다** — 답을 실제로 다루는 demo 세션(`answers: "live"`, 아래)은 `live` 칸의 규칙을 따른다. 음성 인식 키 없이 live로 뜨면 `warnings`에 "음성 인식 미설정…"이 오고, 답은 브라우저 받아쓰기(`device_transcript`)로만 받는다. `ai.transcriber: "live"`면 서버가 녹음을 받아쓴다(OpenAI `gpt-transcribe` — 침묵·소음에서 지어내지 않는 모델. `gpt-4o-transcribe`는 지어내므로 쓰지 않는다).
+`ai.handover`는 넘겨줘(§8)의 업무 뽑기·질문 만들기·꼬리질문·인수인계서 정리: `live`면 실제 Claude를 부르고, 그래도 시간 초과·실패·근거 검사 실패인 작업은 그때만 대본 대역으로 넘어간다(§8-9). `fake`면 늘 대본 대역(키가 없거나 `AI_MODE=fake`). `ai.speech`는 질문 읽어 주기(음성 합성): `live`면 턴마다 `speech_url`이 오고, `off`면 모두 `null`이다(§4 "질문 읽어 주기"). `ai.*`는 실제로 붙은 어댑터(`live`/`fake`). `typed_answers_allowed`로 타이핑 입력칸 노출 여부를 정한다 — **실제 시험(`SEOLMYEONG_AI_MODE=live`)의 live 세션은 기본 `false`**이고 `SEOLMYEONG_TYPED_FALLBACK=true`로 명시할 때만 `true`다(음성 인식 키가 없다고 열리지 않는다). 개발 서버(`AI_MODE=fake`)와 대본으로 도는 체험 세션(`demo` 칸)은 `true`. **세션마다의 참값은 그 세션 응답의 `typed_answers_allowed`다** — 답을 실제로 다루는 demo 세션(`answers: "live"`, 아래)은 `live` 칸의 규칙을 따른다. 음성 인식 키 없이 live로 뜨면 `warnings`에 "음성 인식 미설정…"이 오고, 답은 브라우저 받아쓰기(`device_transcript`)로만 받는다. `ai.transcriber: "live"`면 서버가 녹음을 받아쓴다(OpenAI `gpt-transcribe` — 침묵·소음에서 지어내지 않는 모델. `gpt-4o-transcribe`는 지어내므로 쓰지 않는다).
 
 `demo_answers`: 시연(demo) 과제에 사람이 새로 응시했을 때 그 답을 어떻게 다루나. `live`면 실제로 받아쓰고·그 말로 이어 묻고·평가한다(질문만 대본에서 온다 — §4 "질문의 출처와 답 처리 방식"). `scripted`면 서버에 실제 AI가 없어(`AI_MODE=fake`이거나 키가 없음) 대본으로 돈다. `ai.follow_up` 또는 `ai.transcriber`가 `live`면 `live`다.
 
@@ -1508,6 +1509,9 @@ Accept-Ranges: bytes
 
 - `documents[].kind`: `duty_table`(업무분장표, 필수) · `manual`(매뉴얼·지침, 필수) · `previous_handover` · `memo_list`(공문 목록) · `complaint_log`(민원 대장) · `law` · `other`. 문서 없이 시작하면 `documents: []`.
 - `documents[].status`: `ready | failed`. 변환은 §1~§7과 같은 쪽 그림 변환(HWP·DOCX·PDF·사진, 25MB)이고, 만들기 요청 안에서 끝난다(§8-9).
+  - `ready`: 쪽 그림과 쪽마다 글자를 얻었다. `pages`는 실제 쪽 수(앞 30쪽까지, `SEOLMYEONG_MAX_PAGES`).
+  - `failed`: 깨진 파일·지원 안 하는 형식·LibreOffice 없음 등으로 바꾸지 못했다. `pages: 0`, 쪽 그림 없음. **그 문서만 실패하고 만들기 요청은 201로 계속된다**(다른 문서는 그대로 변환·업무 뽑기). 화면은 "이 문서는 읽지 못했어요"를 보여 준다.
+  - 시연 시드(§8-6)의 문서(PDF)도 같은 변환을 거친다.
 - `tasks_status`: `ready` · `failed`(AI와 대본 대역 모두 업무를 뽑지 못함 → 빈 목록, 화면은 직접 입력을 권한다). 폴링하지 않는다(§8-9).
 - `tasks[].source`: `document`(문서에서 뽑음) · `manual`(전임자가 직접 넣음). `progress`는 0~100, 그 업무에 배정된 질문 중 답했거나 "해당 없음"인 비율.
 - `progress`는 전체 질문 기준 같은 비율.
@@ -1529,6 +1533,14 @@ Accept-Ranges: bytes
 - 문서가 있으면 **변환과 업무 뽑기가 끝날 때까지 기다렸다가** 답한다(업무 뽑기 최대 25초, 넘으면 대본 대역, §8-9). 화면은 그동안 "문서를 읽고 있어요"를 보여 준다. 문서 없이 시작하면 `source: "manual"`.
 
 #### `GET /api/handovers/{id}` → `Handover` (전임자)
+
+#### `GET /api/handovers/{id}/documents/{document_id}/pages/{page}.png?w=1600` — 쪽 그림
+
+PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000, 생략하면 원본 긴 변 1600px), 목록 썸네일은 `?w=360`, `Cache-Control: private, max-age=86400, immutable`. `page`는 1부터.
+
+- 전임자 토큰, 또는 **승인 뒤** 후임자 토큰(승인 전 후임자 토큰은 409 `NOT_APPROVED_YET`). `<img>`는 `?token=<토큰>`.
+- 없는 문서·없는 쪽·변환에 실패한 문서(`status: "failed"`)는 404 `PAGE_NOT_FOUND`.
+- 질문의 `anchor`(§8-4)가 짚는 곳은 이 그림 위에 `box`로 그린다.
 
 #### `PUT /api/handovers/{id}/tasks` → `Handover` — 업무 목록 고치기·순서 정하기
 
@@ -1572,11 +1584,11 @@ Accept-Ranges: bytes
         { "id": "q7-t1", "kind": "main",
           "prompt": "지침에는 '3일 이내 소관 부서로 이관한다'고 돼 있는데, 어느 부서로 보낼지 애매했던 민원이 있었나요?",
           "quote": null, "status": "answered", "transcript": "보통은 건축과로 보내요…",
-          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t1/speech" },
+          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t1/speech?v=3f9a0c51e2" },
         { "id": "q7-t2", "kind": "follow_up",
           "prompt": "'보통은'이라고 하셨는데, 건축과로 보내지 않은 때는 어떤 경우였나요?",
           "quote": "보통은", "status": "pending", "transcript": null,
-          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t2/speech" }
+          "speech_url": "/api/handovers/hX3k9Qa2/questions/q7/turns/q7-t2/speech?v=b07d4e18a6" }
       ]
     }
   ]
@@ -1586,7 +1598,11 @@ Accept-Ranges: bytes
 - `kind`: `exception`(예외) · `people`(사람) · `schedule`(일정) · `mistake`(실수) · `practice`(실무) · `reask`(전임자가 "다시 묻게 하기"로 만든 것) · `successor`(후임자가 넘긴 질문, §8-7).
 - `status`: `pending | answered | skipped`(나중에, 다음 날로 미룸) `| not_applicable`.
 - `anchor`는 §4의 `region` 모양에 `document_id`를 더한 것. 문서 없이 시작한 업무와 `successor` 질문은 `null`.
+  - 질문이 만들어질 때(시작 `start`, 시드) 서버가 그 문서 그 쪽에서 `excerpt`가 들어 있는 글 블록(문단·표)을 찾아 `box`(쪽 크기에 대한 0~1 비율, 왼쪽 위 원점)·`block`(1부터)·`region_kind`(`text`|`table`|`figure`)를 채운다. 띄어쓰기·줄바꿈 차이는 무시하고, 이어진 두세 블록에 걸치면 그 블록들을 합친 상자다. 화면은 쪽 그림(§8-3) 위에 이 상자를 그린다.
+  - `label`은 "문서 이름(확장자 뺌) N쪽"(예: `처리지침.pdf` → "처리지침 1쪽"). 줄·문단 번호로 말하지 않는다.
+  - 못 찾으면(문서 변환 실패, 글자가 없는 쪽, 인용이 문서에 없음) `box`·`block`은 `null`이고 질문은 그대로 나간다. 화면은 `label`과 `excerpt`만 보여 준다.
 - `turns[].quote`: 꼬리질문이 인용한 직전 답의 표현. 서버가 직전 전사본에 그대로 있는지 확인한 것만 나간다.
+- `turns[].speech_url`: 그 턴을 읽어 주는 소리(아래 "질문 읽어 주기"). 늘 실려 오고, 주소를 직접 조립하지 말고 이 값을 그대로 쓴다(`?v=`는 문장의 지문 — 문장이 바뀌면 주소가 바뀐다). 음성 합성이 꺼져 있으면 그 주소가 404다.
 - 오늘 몫을 다 끝내면 `questions`는 오늘 답한 것만 담고 `done == total`.
 
 #### `POST /api/handovers/{id}/questions/{qid}/turns/{turn_id}/answer` — 답하기
@@ -1617,7 +1633,15 @@ Accept-Ranges: bytes
 
 - `transcript`는 개인정보를 가린 뒤의 글이다(§8-0). 가린 것이 있으면 `masked: true`, 이름으로 보이는 말이 있으면 `pii_check: true`.
 - 답이 기록되면 그 업무 항목만 다시 정리한다(전체를 다시 쓰지 않음). `document_changes.dropped`는 근거 검사에서 버린 AI 문장 수(다시 만든 것 포함, 발표용 측정치), `raw`는 다시 만들어도 떨어져 원문으로 넣은 문장 수.
+- 근거 검사(§8-0): 정리 문장의 숫자·날짜·인용 용어·부서명·직책·직함 붙은 이름은 그 근거 답이나 올린 문서의 쪽 글자에 있어야 한다. 꼬리질문(`next_turn`)은 인용이 방금 답에 그대로 있고, 질문 속 사실이 방금 답·앞선 답·짚은 문장과 그 쪽 글자에 있으며, 쪽·줄 번호와 답을 미리 말하는 꼴("~때문이죠?")이 없을 때만 낸다. 걸리면 꼬리질문 없이 `next_turn: null`.
 - 정리가 늦으면 `document_changes: null`로 먼저 답하고, 인수인계서 조회에 나중에 반영된다.
+- **녹음 답의 글자는 서버 음성 인식이 기준이다**(`GET /api/health`의 `ai.transcriber: "live"`일 때, §4와 같다). 응답의 `transcript`가 서버가 들은 말이고 화면은 이것을 보여 준다(브라우저 받아쓰기와 다를 수 있다). 받아쓸 때 그 업무 이름과 질문이 짚은 문장의 낱말을 용어 힌트(`keywords`)로 준다.
+  - 서버 인식이 실패하거나 `SEOLMYEONG_STT_TIMEOUT_SEC`(8초)를 넘기면: `device_transcript`가 있으면 그것으로 이어 가고(200), 없으면 503 `TRANSCRIPTION_FAILED`(답이 기록되지 않는다 — 같은 녹음을 다시 보낸다).
+  - 침묵·소음·알아들을 수 없는 녹음은 지어내지 않고 422 `EMPTY_ANSWER`다(`device_transcript`가 있어도 — 브라우저가 주운 소리가 읽어 준 질문일 수 있다).
+  - 서버에 음성 인식이 없으면(`ai.transcriber: "fake"`) `device_transcript`가 유일한 글자다: 빠지면 503 `TRANSCRIPTION_FAILED`, 비어 있으면 422 `EMPTY_ANSWER`.
+  - 받은 녹음은 답이 기록될 때 함께 보관된다(§8-5 녹음 듣기). 근거의 녹음 위치(`start_ms`·`end_ms`)는 지금은 녹음 전체(0 ~ 녹음 길이)다.
+  - 같은 `client_attempt_id` 재전송은 음성 인식을 다시 부르지 않고 그때의 결과를 그대로 준다.
+- 타자 답(`transcript`)이 함께 오면 타자 답이 먼저다.
 - 오류는 §2와 같다: 침묵 422 `EMPTY_ANSWER`, 인식 실패 503 `TRANSCRIPTION_FAILED`, 처리 중 재전송 409 `ANSWER_IN_PROGRESS`.
 
 #### `POST /api/handovers/{id}/questions/{qid}/skip` → 질문 — 나중에 · 해당 없음
@@ -1638,7 +1662,14 @@ Accept-Ranges: bytes
 
 #### 질문 읽어 주기 — `GET /api/handovers/{id}/questions/{qid}/turns/{turn_id}/speech`
 
-§4와 같다(`audio/mpeg`, `X-Speech-Duration-Ms`). 없으면 404 `SPEECH_NOT_AVAILABLE`, 화면은 글로 진행한다.
+전임자 토큰. §4와 같다: 응답은 `audio/mpeg`(MP3) 바이트, 헤더 `X-Speech-Duration-Ms`(길이), `Cache-Control: private, max-age=86400`. 주소는 `turns[].speech_url`을 그대로 쓴다(`<audio>`라 `?token=`을 붙인다).
+
+- **읽는 말은 그 턴의 `prompt` 그대로다**(낱말을 더하지 않는다). 같은 문장은 한 번만 만들어 두고 다시 쓴다(설명해봐와 같은 보관소). 꼬리질문은 만들어지는 순간, 오늘 몫 질문은 인터뷰를 시작할 때 뒤에서 미리 만들기 시작한다.
+- **404 `SPEECH_NOT_AVAILABLE`**(화면은 소리 없이 글로 진행한다):
+  - 음성 합성이 꺼져 있다(`GET /api/health`의 `ai.speech: "off"` — OpenAI 키가 없거나 `SEOLMYEONG_TTS_ENABLED=false`).
+  - 합성 실패·시간 초과(10초). 실패한 문장은 30초 동안 다시 만들지 않는다.
+  - 아직 차례가 오지 않은 질문(`scheduled_date`가 오늘 뒤이거나 아직 배정되지 않음). 오늘과 지난날 질문은 들을 수 있다.
+- 없는 질문은 404 `QUESTION_NOT_FOUND`, 없는 턴은 404 `TURN_NOT_FOUND`.
 
 ### 8-5. 자라는 인수인계서
 
@@ -1799,7 +1830,7 @@ Accept-Ranges: bytes
 | 422 | DEPARTURE_TOO_SOON | 발령일이 너무 가까워 인터뷰 기간이 없음 |
 | 422 | NO_TASKS | 업무 없이 시작 |
 
-그 밖(`VALIDATION_ERROR`, `EMPTY_ANSWER`, `TRANSCRIPTION_FAILED`, `ANSWER_IN_PROGRESS`, `SPEECH_NOT_AVAILABLE`)은 §2와 같다.
+그 밖(`VALIDATION_ERROR`, `EMPTY_ANSWER`, `TRANSCRIPTION_FAILED`, `ANSWER_IN_PROGRESS`, `SPEECH_NOT_AVAILABLE`, `PAGE_NOT_FOUND`)은 §2와 같다.
 
 ### 8-9. 결정 (2026-11-28)
 
@@ -1814,3 +1845,7 @@ Accept-Ranges: bytes
 | 꼬리질문 | 6초 | `SEOLMYEONG_FOLLOW_UP_TIMEOUT_SEC`(설명해봐에서 쓰던 값을 그대로 쓴다) |
 | 인수인계서 정리 | 15초 | `SEOLMYEONG_HANDOVER_SUMMARY_TIMEOUT_SEC` |
 | 후임자 답 | 15초 | `SEOLMYEONG_HANDOVER_ANSWER_TIMEOUT_SEC` |
+
+- 실제 AI가 붙었는지는 `GET /api/health`의 `ai.handover`(`live`/`fake`, §3). 모델은 업무 뽑기·질문 만들기 = `SEOLMYEONG_QUESTION_MODEL`, 꼬리질문 = `SEOLMYEONG_FOLLOW_UP_MODEL`, 정리 = `SEOLMYEONG_EVALUATION_MODEL`. 후임자 답은 아직 대본 대역만 쓴다.
+- 꼬리질문·정리는 근거 검사에 걸리면 문제를 알려 주고 한 번 다시 만든다. 또 걸리거나 제한 시간의 절반이 지나면 대본 대역(정리는 대본 문장 또는 답 원문 `raw: true`).
+- 질문 만들기에서 실제 AI가 일부 업무·유형을 못 만들면 그 자리만 대본 대역의 질문으로 채운다. 실제 AI 질문의 `anchor.excerpt`는 서버가 그 쪽 글자에 실제로 있는지 확인하고, 없으면 `anchor: null`(질문은 남긴다).
