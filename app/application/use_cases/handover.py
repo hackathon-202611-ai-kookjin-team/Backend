@@ -74,8 +74,10 @@ from app.domain.handover import (
     HandoverTask,
     HandoverUnauthorizedError,
     InvalidHandoverError,
+    MovedReadOnlyError,
     NotApprovedYetError,
     NoTasksError,
+    Phase,
     QuestionAnchor,
     QuestionKind,
     QuestionStatus,
@@ -393,6 +395,8 @@ class HandoverService:
     async def answer(self, command: AnswerCommand) -> AnswerResult:
         async with self._lock(command.handover_id):
             handover = self.owner(command.handover_id, command.token)
+            if handover.phase(self.today(handover)) is Phase.MOVED:
+                raise MovedReadOnlyError("발령 뒤에는 답할 수 없어요")
             question = handover.question(command.question_id)
             turn = question.turn(command.turn_id)
             if command.client_attempt_id:
@@ -571,6 +575,8 @@ class HandoverService:
     ) -> HandoverSentence | None:
         """직접 고치기. 빈 글이면 그 문장을 지우고 None."""
         handover = self.owner(handover_id, token)
+        if handover.phase(self.today(handover)) is Phase.MOVED:
+            raise MovedReadOnlyError("발령 뒤에는 문장을 고칠 수 없어요")
         sentence = handover.sentence(sentence_id)
         cleaned = text.strip()
         if not cleaned:
@@ -668,6 +674,8 @@ class HandoverService:
 
     def approve(self, handover_id: str, token: str | None, *, accept_gaps: bool) -> Handover:
         handover = self.owner(handover_id, token)
+        if handover.phase(self.today(handover)) is Phase.MOVED:
+            raise MovedReadOnlyError("발령 뒤에는 승인할 수 없어요")
         handover.approve(accept_gaps=accept_gaps, now=self._clock.now())
         self._repo.save(handover)
         return handover

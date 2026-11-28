@@ -470,6 +470,48 @@ def test_create_from_documents(client: TestClient) -> None:
     )
 
 
+def test_handover_moved_read_only(client: TestClient) -> None:
+    """발령일 뒤에는 전임자 답하기·고치기·승인이 409 MOVED_READ_ONLY, 후임자 묻기는 그대로."""
+    handover = seed(client)
+    hid, owner, successor = handover["id"], handover["owner_token"], handover["successor_token"]
+
+    # 빈 칸 허용하고 승인 → preview 단계
+    client.post(f"/api/handovers/{hid}/approve", json={"accept_gaps": True}, headers=auth(owner))
+    state = client.get(f"/api/handovers/{hid}", headers=auth(owner)).json()
+    assert state["phase"] == "preview"
+
+    # departure_date = 2026-12-13, 현재 2026-12-03 → 10번 넘기면 moved
+    for _ in range(10):
+        client.post(f"/api/handovers/{hid}/demo/next-day", headers=auth(owner))
+
+    state = client.get(f"/api/handovers/{hid}", headers=auth(owner)).json()
+    assert state["phase"] == "moved"
+
+    # 답하기 → 409 MOVED_READ_ONLY
+    today = client.get(f"/api/handovers/{hid}/today", headers=auth(owner)).json()
+    q = today["questions"][0]
+    error(
+        answer(client, (hid, owner), q["id"], f"{q['id']}-t1", "답입니다"),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 승인(다시 시도) → 409 MOVED_READ_ONLY
+    error(
+        client.post(f"/api/handovers/{hid}/approve", json={}, headers=auth(owner)),
+        409,
+        "MOVED_READ_ONLY",
+    )
+
+    # 후임자 묻기 → MOVED_READ_ONLY가 아닌 다른 오류(NOT_APPROVED_YET 아님, 이미 승인됨)
+    succ_resp = client.post(
+        f"/api/handovers/{hid}/successor/ask",
+        json={"question": "절차가 어떻게 되나요?"},
+        headers=auth(successor),
+    )
+    assert succ_resp.json().get("code") != "MOVED_READ_ONLY"
+
+
 def test_seed_reset_replaces_only_the_seeded_handover(client: TestClient) -> None:
     first = seed(client)
     reset = client.post("/api/demo/handover-seed?reset=true")

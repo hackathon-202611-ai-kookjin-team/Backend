@@ -220,6 +220,9 @@ ERROR_SPECS: dict[type[Exception], ErrorSpec] = {
     handover_domain.GapsRemainError: ErrorSpec(
         409, "GAPS_REMAIN", "아직 비어 있는 칸이 있어요. 확인한 뒤 다시 승인해 주세요."
     ),
+    handover_domain.MovedReadOnlyError: ErrorSpec(
+        409, "MOVED_READ_ONLY", "발령 뒤에는 인수인계서를 바꿀 수 없어요."
+    ),
     handover_domain.DepartureTooSoonError: ErrorSpec(422, "DEPARTURE_TOO_SOON", "", True),
     handover_domain.NoTasksError: ErrorSpec(
         422, "NO_TASKS", "업무를 하나 이상 넣은 뒤 시작해 주세요."
