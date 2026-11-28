@@ -229,3 +229,50 @@ def test_voice_edit_apply_then_audio_accessible(tmp_path: Path) -> None:
                 headers=auth(owner),
             )
             assert audio_resp.status_code == 200
+
+
+def test_voice_edit_audio_plays_through_answer_audio_route(client: TestClient) -> None:
+    """반영한 문장 근거의 고친 말 녹음은 화면이 쓰는 답 녹음 주소(…/answers/{id}/audio)로 들린다."""
+    handover = seed(client)
+    hid, owner, successor = handover["id"], handover["owner_token"], handover["successor_token"]
+    doc = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    sid = next(s["id"] for t in doc["tasks"] for ss in t["sections"].values() for s in ss)
+
+    proposed = client.post(
+        f"/api/handovers/{hid}/document/voice-edit",
+        data={
+            "sentence_ids": json.dumps([sid]),
+            "device_transcript": "소관이 아니라 관할로 바꿔 줘",
+            "duration_sec": "2.5",
+        },
+        files={"audio": ("fix.webm", b"voice-edit-bytes", "audio/webm")},
+        headers=auth(owner),
+    )
+    assert proposed.status_code == 201, proposed.text
+    applied = client.post(
+        f"/api/handovers/{hid}/document/voice-edit/{proposed.json()['proposal_id']}/apply",
+        headers=auth(owner),
+    )
+    assert applied.status_code == 200, applied.text
+    after = client.get(f"/api/handovers/{hid}/document", headers=auth(owner)).json()
+    revised = next(
+        s for t in after["tasks"] for ss in t["sections"].values() for s in ss if s["id"] == sid
+    )
+    voice_id = revised["basis"][-1]["answer_id"]
+
+    played = client.get(f"/api/handovers/{hid}/answers/{voice_id}/audio", headers=auth(owner))
+    assert played.status_code == 200, played.text
+    assert played.content == b"voice-edit-bytes"
+
+    early = client.get(f"/api/handovers/{hid}/answers/{voice_id}/audio?token={successor}")
+    assert early.status_code == 409
+    assert early.json()["code"] == "NOT_APPROVED_YET"
+
+    client.post(f"/api/handovers/{hid}/approve", json={"accept_gaps": True}, headers=auth(owner))
+    later = client.get(f"/api/handovers/{hid}/answers/{voice_id}/audio?token={successor}")
+    assert later.status_code == 200
+    assert later.content == b"voice-edit-bytes"
+
+    missing = client.get(f"/api/handovers/{hid}/answers/ve-a999/audio", headers=auth(owner))
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "AUDIO_NOT_FOUND"

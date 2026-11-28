@@ -703,6 +703,12 @@ class HandoverService:
         handover, role = self._role(handover_id, token)
         if role is Role.SUCCESSOR and not handover.approved:
             raise NotApprovedYetError("아직 전임자가 확인 중이에요")
+        if answer_id.startswith(VOICE_EDIT_AUDIO_PREFIX):
+            # 말로 고치기 녹음도 근거에 답처럼 붙으므로, 화면은 같은 녹음 듣기 주소로 부른다.
+            voice = self._repo.get_file(_voice_edit_audio_key(handover_id, answer_id))
+            if voice is None:
+                raise AudioNotFoundError(f"말로 고치기 녹음 {answer_id}이(가) 없습니다")
+            return voice
         answer = handover.answer(answer_id)
         if answer is None or not answer.has_audio or answer.audio_key is None:
             raise AudioNotFoundError(f"답 {answer_id}에 녹음이 없습니다")
@@ -716,8 +722,7 @@ class HandoverService:
         handover, role = self._role(handover_id, token)
         if role is Role.SUCCESSOR and not handover.approved:
             raise NotApprovedYetError("아직 전임자가 확인 중이에요")
-        audio_key = f"{handover_id}/voice-edit-audio/{audio_id}"
-        clip = self._repo.get_file(audio_key)
+        clip = self._repo.get_file(_voice_edit_audio_key(handover_id, audio_id))
         if clip is None:
             raise AudioNotFoundError(f"말로 고치기 녹음 {audio_id}이(가) 없습니다")
         return clip
@@ -790,9 +795,8 @@ class HandoverService:
     ) -> str | None:
         if audio is None:
             return None
-        audio_id = handover.new_id("ve-a")
-        audio_key = f"{handover.id}/voice-edit-audio/{audio_id}"
-        self._repo.put_file(audio_key, audio)
+        audio_id = handover.new_id(VOICE_EDIT_AUDIO_PREFIX)
+        self._repo.put_file(_voice_edit_audio_key(handover.id, audio_id), audio)
         return audio_id
 
     async def _rewrite_sentences(
@@ -1372,6 +1376,14 @@ def _sentence_problems(
     answers = [question.turn(b.turn_id).transcript or "" for b in basis]
     pages = [page for document in handover.documents for page in document.page_texts]
     return handover_sentence_problems(text, answers, pages)
+
+
+VOICE_EDIT_AUDIO_PREFIX = "ve-a"
+"""말로 고치기 녹음 id 앞부분. 근거의 `answer_id`로 쓰여서 녹음 듣기 경로가 이 앞부분을 보고 찾아간다."""
+
+
+def _voice_edit_audio_key(handover_id: str, audio_id: str) -> str:
+    return f"{handover_id}/voice-edit-audio/{audio_id}"
 
 
 def _basis_answer_transcripts(handover: Handover, sentences: list[HandoverSentence]) -> list[str]:
