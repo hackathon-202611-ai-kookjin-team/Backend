@@ -3,14 +3,14 @@
 토큰 확인도 여기서 한다(전임자 경로·후임자 경로, API.md §8-1). 오늘 날짜는 주입한 시계에서
 기관 현지 날짜(Asia/Seoul)로 읽고, 인수인계마다 시연용으로 넘긴 날 수를 더한다.
 AI는 포트(`HandoverAi`) 뒤에 있다. AI가 낸 꼬리질문의 인용과 문장의 근거 인용은 여기서 다시
-답 원문과 대조한다(직전 답·근거 답에 글자 그대로 있어야 한다).
+답 원문과 대조한다(직전 답·근거 답에 글자 그대로 있어야 한다). 꼬리질문·정리 문장·후임자 답의
+사실(숫자·날짜·부서명·직책·사람)도 여기서 마지막으로 근거와 대조한다(`app.domain.grounding`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import mimetypes
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -41,6 +41,11 @@ from app.application.handover_ports import (
 )
 from app.application.ports import Clock, IdGenerator, TokenGenerator
 from app.domain.errors import EmptyAnswerError, TurnNotAnswerableError
+from app.domain.grounding import (
+    handover_follow_up_problems,
+    handover_sentence_problems,
+    successor_answer_problems,
+)
 from app.domain.handover import (
     DEFAULT_PER_DAY,
     MAX_TITLE_LENGTH,
@@ -77,7 +82,6 @@ from app.domain.handover import (
 )
 
 KST = timezone(timedelta(hours=9))  # 기관 현지 날짜. 한국은 일광 절약 시간이 없다
-_NUMBER = re.compile(r"\d+")
 
 
 # ── 명령·결과 ─────────────────────────────────────────────────────────────
@@ -324,7 +328,12 @@ class HandoverService:
             follow: Turn | None = None
             if question.can_follow_up() and not none_answer:
                 draft = await self._ai.follow_up.follow_up(request)
-                if draft is not None and draft.quote and draft.quote in text:
+                if (
+                    draft is not None
+                    and draft.quote
+                    and draft.quote in text
+                    and not _follow_up_problems(request, draft.prompt, draft.quote)
+                ):
                     follow = question.add_follow_up(draft.prompt, draft.quote)
             if follow is None:
                 question.status = QuestionStatus.ANSWERED
@@ -758,6 +767,9 @@ def _apply_sentences(
         if not basis or not draft.text.strip():
             changes.dropped += 1
             continue
+        if not draft.raw and _sentence_problems(handover, question, draft.text, basis):
+            changes.dropped += 1  # 근거 밖 사실(숫자·날짜·부서명·직책·사람)이 든 문장(SPEC 6-3)
+            continue
         if (draft.section, draft.text.strip()) in existing:
             continue
         kept.append((draft, basis))
@@ -793,7 +805,28 @@ def _grounded_reply(handover: Handover, reply: SuccessorReply | None) -> list[Ha
     cited = [by_id[i] for i in reply.sentence_ids if i in by_id]
     if len(cited) != len(reply.sentence_ids):
         return []
-    known = {n for s in cited for n in _NUMBER.findall(s.text)}
-    if not set(_NUMBER.findall(reply.answer)) <= known:
-        return []
+    if successor_answer_problems(reply.answer, [s.text for s in cited]):
+        return []  # 답에 근거 문장 밖 사실(숫자·날짜·부서명·직책·사람)이 있으면 넘긴다(SPEC 6-7)
     return cited
+
+
+def _follow_up_problems(request: InterviewRequest, prompt: str, quote: str) -> list[str]:
+    """꼬리질문 마지막 관문: 인용은 방금 답, 사실은 방금 답·짚은 문장·그 쪽 글자·앞선 답에."""
+    last = request.turns[-1].transcript if request.turns else ""
+    context = (
+        request.task_name,
+        request.anchor_excerpt,
+        request.anchor_page_text,
+        *(t.transcript for t in request.turns[:-1]),
+        *request.earlier_answers,
+    )
+    return handover_follow_up_problems(prompt, quote, last, context)
+
+
+def _sentence_problems(
+    handover: Handover, question: HandoverQuestion, text: str, basis: Sequence[SentenceBasis]
+) -> list[str]:
+    """정리 문장의 사실이 그 근거 턴들의 답이나 올린 문서의 쪽 글자에 있는지."""
+    answers = [question.turn(b.turn_id).transcript or "" for b in basis]
+    pages = [page for document in handover.documents for page in document.page_texts]
+    return handover_sentence_problems(text, answers, pages)
