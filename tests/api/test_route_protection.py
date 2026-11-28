@@ -130,6 +130,7 @@ HANDOVER: set[Route] = {
     ("POST", "/api/handovers/{handover_id}/document/voice-edit"),
     ("POST", "/api/handovers/{handover_id}/document/voice-edit/{proposal_id}/apply"),
     ("DELETE", "/api/handovers/{handover_id}/document/voice-edit/{proposal_id}"),
+    ("GET", "/api/handovers/{handover_id}/export.hwpx"),
 }
 TABLE = PROFESSOR | USAGE | MEDIA | SESSION | UPLOAD_TOKEN | PUBLIC | HANDOVER
 STRICT: dict[str, Any] = {"professor_token": "prof-secret", "require_session_token": True}

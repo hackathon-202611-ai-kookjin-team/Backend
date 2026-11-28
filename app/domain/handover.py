@@ -186,6 +186,14 @@ class MovedReadOnlyError(DomainError):
     """발령 뒤(`moved` 단계)에 전임자가 쓰기를 시도했다(§8-2·§8-8)."""
 
 
+class ExportUnavailableError(DomainError):
+    """HWPX 엔진 파일이 없어 내보내기를 할 수 없다(503)."""
+
+
+class ExportFailedError(DomainError):
+    """HWPX 내보내기 실패 또는 타임아웃(503)."""
+
+
 # ── 엔티티 ────────────────────────────────────────────────────────────────
 
 
@@ -818,3 +826,109 @@ def _same(given: bytes, expected: str) -> bool:
     if not given or not expected:
         return False
     return secrets.compare_digest(given, expected.encode("utf-8"))
+
+
+# ── HWPX 블록 생성 ────────────────────────────────────────────────────────
+
+
+def handover_to_blocks(handover: Handover, today: date) -> list[dict[str, object]]:
+    """인수인계서를 HWPX 블록 목록으로 변환한다. 외부 의존 없는 순수 함수.
+
+    블록 형식: type(str) + 형식별 필드.
+    - style: font, size, margin_mm
+    - title: text
+    - heading: text, level
+    - paragraph: text, bold
+    - bullet: text
+    - meta: label, value
+    - table: headers(list[str]), rows(list[list[str]])
+    - page_break: (필드 없음)
+    - rule: (필드 없음)
+    """
+    blocks: list[dict[str, object]] = []
+
+    # 1. 스타일 블록
+    blocks.append(
+        {
+            "type": "style",
+            "title": {"face": "나눔고딕", "size": 1600},
+            "heading": {"face": "나눔고딕", "size": 1200},
+            "body": {"face": "나눔고딕", "size": 1000},
+            "margins_mm": 25,
+        }
+    )
+
+    # 2. 제목
+    blocks.append({"type": "title", "text": "인수인계서"})
+
+    # 3. 메타 블록들 (엔진이 읽는 text 필드, 블록당 한 줄)
+    approved_str = handover.approved_at.strftime("%Y-%m-%d") if handover.approved_at else "승인 전"
+    departure_str = (
+        handover.departure_date.strftime("%Y-%m-%d") if handover.departure_date else "미정"
+    )
+    blocks.append({"type": "meta", "text": f"제목: {handover.title}"})
+    blocks.append({"type": "meta", "text": f"전임자: {handover.owner_name}"})
+    blocks.append({"type": "meta", "text": f"발령일: {departure_str}"})
+    blocks.append({"type": "meta", "text": f"승인일: {approved_str}"})
+    blocks.append({"type": "meta", "text": f"만든 날: {today.strftime('%Y-%m-%d')}"})
+
+    # 4. 승인 전 초안 경고
+    if not handover.approved_at:
+        blocks.append({"type": "paragraph", "text": "초안 — 전임자 승인 전", "bold": True})
+
+    blocks.append({"type": "rule"})
+
+    # 5. 요약 표 (순서 | 업무 | 정리된 문장 | 빈 칸)
+    header_row: list[str] = ["순서", "업무", "정리된 문장", "빈 칸"]
+    table_rows: list[list[str]] = []
+    for task in handover.ordered_tasks():
+        sentences = handover.task_sentences(task.id)
+        filled = len(sentences)
+        gaps = len(handover.gaps(task.id))
+        table_rows.append([str(task.order), task.name, str(filled), str(gaps)])
+    blocks.append(
+        {
+            "type": "table",
+            "widths": [0.6, 4.0, 1.4, 1.2],
+            "rows": [header_row, *table_rows],
+            "roles": [["header"] * 4, *[["text"] * 4 for _ in table_rows]],
+        }
+    )
+
+    blocks.append({"type": "page_break"})
+
+    # 6. 업무마다 세부 내용
+    section_label = {
+        Section.PROCEDURE: "절차",
+        Section.EXCEPTIONS: "예외와 판단 기준",
+        Section.PEOPLE: "협의할 사람",
+        Section.SCHEDULE: "연간 일정",
+        Section.MISTAKES: "자주 하는 실수",
+    }
+
+    for task in handover.ordered_tasks():
+        blocks.append({"type": "heading", "text": f"{task.order}. {task.name}", "level": 1})
+
+        for section in SECTIONS:
+            label = section_label.get(section, section.value)
+            # 굵은 소항목 제목
+            blocks.append({"type": "paragraph", "text": label, "bold": True})
+            task_sentences = [s for s in handover.task_sentences(task.id) if s.section is section]
+            if task_sentences:
+                for sentence in task_sentences:
+                    text = sentence.text
+                    if sentence.raw:
+                        text = text + " (정리 안 됨)"
+                    elif sentence.edited:
+                        text = text + " (전임자 수정)"
+                    if sentence.changed_after_approval:
+                        text = text + " (승인 후 바뀜)"
+                    blocks.append({"type": "bullet", "text": text})
+            else:
+                blocks.append({"type": "bullet", "text": "(아직 답 없음)"})
+
+    # 7. 꼬리말
+    blocks.append({"type": "rule"})
+    blocks.append({"type": "meta", "text": "만든 도구: 넘겨줘로 만든 인수인계서"})
+
+    return blocks

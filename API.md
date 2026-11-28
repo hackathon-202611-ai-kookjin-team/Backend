@@ -1791,13 +1791,23 @@ PNG(`image/png`). §4의 쪽 그림과 같다: `w`는 출력 너비(px, 360~2000
 - 승인 화면용 알림은 `GET /document`의 `approval_notes`로 미리 본다: `{ "gaps": 4, "raw_sentences": 1, "pii_check_sentences": 2, "audio_pii_notice": true }`. `audio_pii_notice`는 녹음에 개인정보가 남아 있을 수 있음을 알리는 표시(늘 `true`, 화면이 문구를 보여 준다).
 - **승인 뒤에도** 고치기·말로 고치기·후임자 질문에 답하기를 할 수 있다. 바뀐 문장은 후임자 화면에 바로 반영되고 `changed_after_approval: true`가 붙는다. 다시 승인할 필요는 없다.
 
-#### 내보내기 — `GET /api/handovers/{id}/export.pdf` · `GET /api/handovers/{id}/export.docx`
+#### 내보내기 — `GET /api/handovers/{id}/export.hwpx`
 
-`application/pdf` · `application/vnd.openxmlformats-officedocument.wordprocessingml.document` 바이트, `Content-Disposition: attachment`. 전임자·후임자(승인 후) 토큰 모두.
+`application/hwp+zip` 바이트, `Content-Disposition: attachment; filename="handover.hwpx"; filename*=UTF-8''<퍼센트 인코딩된 파일명>`. 전임자는 항상, 후임자는 승인 후에만.
 
-- 승인 전후 언제나 된다. 승인 전이면 문서 맨 위에 "초안 — 전임자 승인 전".
-- 업무별로 다섯 칸을 순서대로 넣는다. "정리 안 됨"·"전임자 수정"·"승인 후 바뀜" 표시는 글로 남기고, 빈칸은 "(아직 답 없음)". 녹음은 넣지 않고 문장마다 근거 답 번호만 적는다.
-- DOCX를 먼저 만들고 PDF는 LibreOffice로 변환한다. 변환에 실패하면 503 `EXPORT_FAILED`(DOCX는 따로 받을 수 있다).
+- 승인 전후 언제나 된다(전임자 토큰). 승인 전이면 문서 맨 위에 "초안 — 전임자 승인 전".
+- 업무별로 다섯 칸을 순서대로 넣는다. "정리 안 됨"·"전임자 수정"·"승인 후 바뀜" 표시는 글로 남기고, 빈칸은 "(아직 답 없음)".
+- 엔진 파일(`tools/hwpx_engine/build.mjs`)이 없으면 503 `EXPORT_UNAVAILABLE`. 엔진 실패·타임아웃이면 503 `EXPORT_FAILED`.
+- 후임자 토큰으로 승인 전에 부르면 409 `NOT_APPROVED_YET`. 토큰 없으면 401 `HANDOVER_UNAUTHORIZED`.
+
+```
+GET /api/handovers/{id}/export.hwpx
+X-Handover-Token: <owner_token>  (또는 ?token=<token>)
+
+→ 200 application/hwp+zip
+Content-Disposition: attachment; filename="handover.hwpx"; filename*=UTF-8''%EC%9D%B8%EC%88%98%EC%9D%B8%EA%B3%84%EC%84%9C.hwpx
+<hwpx 바이트>
+```
 
 ### 8-6. 시연
 

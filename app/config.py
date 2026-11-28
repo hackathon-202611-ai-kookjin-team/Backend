@@ -110,6 +110,12 @@ class Settings(BaseSettings):
     pair_url_base: str | None = None
     max_frame_bytes: int = 2_000_000
 
+    # 넘겨줘 HWPX 내보내기(API.md §8-9): node build.mjs <blocks.json> <out.hwpx>
+    handover_hwpx_engine_dir: str = "tools/hwpx_engine"
+    handover_hwpx_runtime_dir: str = ""  # 비우면 자동(~/.local/share/handover-rhwp/runtime)
+    handover_hwpx_node: str = "node"
+    handover_hwpx_timeout: float = 30.0
+
     @field_validator("pair_url_base", mode="before")
     @classmethod
     def empty_pair_url_base_is_auto(cls, value: object) -> object:

@@ -10,6 +10,7 @@ import hashlib
 import json
 from datetime import date
 from typing import Annotated
+from urllib.parse import quote as urlquote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -745,3 +746,44 @@ async def discard_voice_edit(
 ) -> None:
     """말로 고치기 제안을 버린다."""
     container.handover.discard_voice_edit(handover_id, _token(request), proposal_id)
+
+
+# ── HWPX 내보내기 ─────────────────────────────────────────────────────────
+
+
+def _hwpx_content_disposition(title: str) -> str:
+    safe_title = title.strip().replace('"', "") or "인수인계서"
+    encoded = urlquote(f"{safe_title}.hwpx", safe="")
+    return f"attachment; filename=\"handover.hwpx\"; filename*=UTF-8''{encoded}"
+
+
+@router.get(
+    "/handovers/{handover_id}/export.hwpx",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {"application/hwp+zip": {}},
+            "description": "HWPX 인수인계서 파일",
+            "headers": {"Content-Disposition": {"schema": {"type": "string"}}},
+        }
+    },
+)
+async def export_hwpx(
+    handover_id: str,
+    request: Request,
+    container: ContainerDep,
+) -> Response:
+    """HWPX 내보내기. 전임자는 항상, 후임자는 승인 뒤만. 엔진 없으면 503."""
+    service = container.handover
+    hwpx_bytes = await service.export_hwpx(handover_id, _token(request))
+    # 인수인계 제목을 Content-Disposition 파일명에 쓴다
+    try:
+        handover = service._load(handover_id)
+        title = handover.title
+    except Exception:
+        title = "인수인계서"
+    return Response(
+        content=hwpx_bytes,
+        media_type="application/hwp+zip",
+        headers={"Content-Disposition": _hwpx_content_disposition(title)},
+    )
