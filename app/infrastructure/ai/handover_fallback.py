@@ -1,4 +1,5 @@
-"""넘겨줘 대역 전환 감싸기: 실제 구현을 시간 제한으로 부르고, 시간 초과·실패·빈 결과면 대본 대역으로.
+"""넘겨줘 대역 전환 감싸기: 실제 구현을 시간 제한으로 부르고, 시간 초과·실패·빈 결과면 대본 대역으로(정리의 빈 결과는
+`FallbackHandoverSummarizer` 설명대로 답에 내용이 있어 보일 때만).
 
 포트마다 하나씩이다(업무 뽑기·질문 만들기·꼬리질문·정리). 꼬리질문·정리는 근거 검사 함수(`validate`)를
 받는다. 검사에 걸리면 문제 목록을 프롬프트에 넣어 **한 번** 다시 만들고, 또 걸리거나 제한 시간의 절반이
@@ -37,6 +38,7 @@ from app.domain.handover import (
     HandoverSentence,
     HandoverTask,
     VoiceEditSentenceDraft,
+    looks_substantive,
 )
 from app.infrastructure.ai.claude_handover import (
     basis_texts,
@@ -232,7 +234,12 @@ class FallbackInterviewFollowUp:
 
 class FallbackHandoverSummarizer:
     """`HandoverSummarizer`: 실제 정리 → 문장마다 기본 검사 + `validate` → 하나라도 걸리면 한 번 다시
-    → 그래도면 대역(대본 문장이나 답 원문 `raw`). 빈 결과도 대역(노하우를 버리지 않는다)."""
+    → 그래도면 대역(대본 문장이나 답 원문 `raw`). 시간 초과·예외도 대역.
+
+    실제 호출이 성공했는데 빈 목록이면("남길 게 없다") 그대로 믿고 빈 목록을 돌려준다("네 그게 다예요"
+    같은 답을 원문으로 남기지 않는다). 다만 방금 답(`request.turns[-1].transcript`)이 내용 있어 보이면
+    — 숫자가 있거나, 부서·직책 이름(…과·…팀·…센터, 주무관·팀장·과장 …)이 있거나, 공백·문장부호를 뺀
+    길이가 40자를 넘으면(`looks_substantive`) — 노하우를 버리지 않도록 대역으로 넘긴다."""
 
     def __init__(
         self,
@@ -252,9 +259,13 @@ class FallbackHandoverSummarizer:
             drafts = await asyncio.wait_for(self._attempts(request), self._timeout)
         except Exception as exc:
             logger.warning("넘겨줘 정리 실패(%s) → 대본 대역", _why(exc))
-            drafts = []
+            return await self._fallback.summarize(request)
         if drafts:
             return drafts
+        last = request.turns[-1].transcript if request.turns else ""
+        if not looks_substantive(last):
+            return []
+        logger.info("넘겨줘 정리: 실제 AI가 빈 목록을 냈지만 답에 내용이 있어 대본 대역으로")
         return await self._fallback.summarize(request)
 
     def problems(self, request: InterviewRequest, drafts: Sequence[SentenceDraft]) -> list[str]:

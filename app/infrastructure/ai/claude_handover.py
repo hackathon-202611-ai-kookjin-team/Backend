@@ -267,7 +267,8 @@ def _question_draft(
 
 
 def follow_up_problems(request: InterviewRequest, draft: HandoverFollowUpDraft) -> list[str]:
-    """코드가 하는 기본 검사: 인용이 직전 답에 글자 그대로, 앞에서 쓴 인용이 아님, 질문이 그 인용을 담음."""
+    """코드가 하는 기본 검사: 인용이 직전 답에 글자 그대로, 앞에서 쓴 인용이 아님, 질문이 그 인용을 담음,
+    한 번에 하나만 물음(물음표 하나)."""
     last = request.turns[-1].transcript if request.turns else ""
     problems = [] if draft.prompt else ["꼬리질문 문장이 비어 있습니다"]
     if not draft.quote:
@@ -282,6 +283,8 @@ def follow_up_problems(request: InterviewRequest, draft: HandoverFollowUpDraft) 
         problems.append("꼬리질문 문장이 인용한 표현을 그대로 담고 있지 않습니다")
     if len(draft.prompt) > FOLLOW_UP_MAX_CHARS:
         problems.append("꼬리질문이 너무 깁니다. 한두 문장으로 줄이세요")
+    if draft.prompt.count("?") + draft.prompt.count("？") > 1:
+        problems.append("꼬리질문이 한 번에 둘 이상을 묻습니다. 물음표 하나로 하나만 물으세요")
     return problems + position_problems(draft.prompt, "꼬리질문")
 
 

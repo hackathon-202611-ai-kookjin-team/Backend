@@ -20,6 +20,7 @@ from app.domain.errors import (
     QuestionNotFoundError,
     TurnNotFoundError,
 )
+from app.domain.grounding import extract_organizations, extract_titles
 
 PREVIEW_DAYS = 3  # 완성일 = 발령일 − 3일. 그 뒤 3일은 후임자 미리보기
 MIN_DAYS_BEFORE_DEPARTURE = PREVIEW_DAYS + 1  # 인터뷰할 날이 하루라도 있어야 한다
@@ -793,16 +794,63 @@ def check_departure(departure: date, today: date) -> None:
         )
 
 
+_ANSWER_NOISE = re.compile(r"[\s.,!?~…·'\"]+")
 _NONE_ANSWER = re.compile(
-    r"^(?:아니요|아뇨|음)?(?:딱히|특별히|별로|전혀|그런건|그런거|그런것은|그런일은)?"
+    r"^(?:네|예|아니요|아뇨|음|글쎄요)?"
+    r"(?:딱히|특별히|따로|별로|전혀|더는|더|이제|그다지)?"
+    r"(?:(?:그런|정해진|기억나는|생각나는|특별한|별다른|다른|덧붙일|더할)"
+    r"(?:건|거|게|것은|것도|일은|일도|점은)?)?"
+    r"(?:딱히|특별히|따로|별로|전혀|더는|더)?"
     r"(?:없어요|없습니다|없음|없었어요|없었습니다|없네요|없는데요|없어|없다)$"
+)
+_CLOSING_ANSWER = re.compile(
+    r"^(?:네|예|음|아|글쎄요)*"
+    r"(?:"
+    r"(?:그게|이게)(?:다|전부)(?:예요|에요|이에요|입니다|요|임)?"
+    r"|(?:딱)?그정도(?:예요|에요|입니다|요|임)?"
+    r"|이상(?:이에요|입니다|이요|임)"
+    r"|맞아요|맞습니다|그래요|그렇습니다|그렇죠"
+    r"|(?:잘)?모르겠(?:어요|습니다|네요)"
+    r"|(?:잘)?기억이(?:잘)?안나(?:요|네요|는데요)|기억이(?:잘)?안납니다"
+    r"|(?:그건|그거는|그것도|그건뭐)?(?:그때그때|상황마다|경우마다|사람마다|때마다)"
+    r"(?:달라요|다릅니다|다르죠|달라서요)"
+    r"|케이스바이케이스(?:예요|에요|입니다|죠|요)?"
+    r")?$"
 )
 
 
+def _answer_compact(text: str) -> str:
+    return _ANSWER_NOISE.sub("", text)
+
+
 def is_none_answer(text: str) -> bool:
-    """ "없어요"류 답인가(그러면 꼬리질문을 더 내지 않는다)."""
-    compact = re.sub(r"[\s.,!?~…·'\"]+", "", text)
-    return bool(_NONE_ANSWER.match(compact))
+    """ "없어요"류 답인가(그러면 꼬리질문을 더 내지 않는다).
+
+    답 전체가 "없다"는 말일 때만이다("딱히 정해진 건 없어요"). "예외는 없어요. 다만 …"처럼 앞뒤에
+    내용이 붙으면 아니다."""
+    return bool(_NONE_ANSWER.match(_answer_compact(text)))
+
+
+def is_closing_answer(text: str) -> bool:
+    """내용 없이 맺거나 받기만 하는 답인가("네 그게 다예요", "그 정도예요", "그건 그때그때 달라요").
+
+    답 전체가 그 말일 때만이다. 인수인계서에 문장을 남기지 않는다(본 질문이면 꼬리질문은 낼 수 있다)."""
+    compact = _answer_compact(text)
+    return bool(compact) and bool(_CLOSING_ANSWER.match(compact))
+
+
+SUBSTANTIVE_MIN_CHARS = 40
+
+
+def looks_substantive(text: str) -> bool:
+    """정리할 내용이 있어 보이는 답인가: 숫자, 부서·직책 이름, 또는 (공백·문장부호를 뺀) 40자 넘음.
+
+    실제 AI가 "남길 게 없다"(빈 목록)고 해도 이런 답이면 대역으로 넘겨 노하우를 버리지 않는다."""
+    if any(ch.isdigit() for ch in text):
+        return True
+    if extract_organizations(text) or extract_titles(text):
+        return True
+    return len(_answer_compact(text)) > SUBSTANTIVE_MIN_CHARS
 
 
 NONE_SENTENCE = "없음(전임자 답)"

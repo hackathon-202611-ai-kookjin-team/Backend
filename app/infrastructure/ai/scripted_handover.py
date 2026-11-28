@@ -45,6 +45,7 @@ from app.domain.handover import (
     HandoverTask,
     QuestionKind,
     Section,
+    is_closing_answer,
     is_none_answer,
     section_for,
 )
@@ -272,7 +273,7 @@ FOLLOW_UP_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("거기", "그분", "담당자한테"), "'{quote}'라고 하셨는데, 어느 부서의 어떤 직책인가요?"),
     (
         ("조심해야",),
-        "'{quote}'라고 하셨는데, 그걸 놓치면 어떻게 되나요? 실제로 그런 일이 있었나요?",
+        "'{quote}'라고 하셨는데, 그걸 놓쳐서 실제로 문제가 된 적이 있었나요?",
     ),
 )
 _TRIGGERS = tuple(word for words, _ in FOLLOW_UP_RULES for word in words)
@@ -326,7 +327,8 @@ class ScriptedInterviewFollowUp:
 
 
 class ScriptedHandoverSummarizer:
-    """대본 문장의 근거 인용이 방금 답에 있으면 그 문장. 아니면 답 원문을 그 유형의 칸에 그대로(`raw`)."""
+    """대본 문장의 근거 인용이 방금 답에 있으면 그 문장. 아니면 답 원문을 그 유형의 칸에 그대로(`raw`).
+    "없어요"류·내용 없이 맺는 답("그 정도예요")이면 빈 목록."""
 
     def __init__(self, demo: HandoverDemoSource) -> None:
         self._demo = demo
@@ -348,6 +350,8 @@ class ScriptedHandoverSummarizer:
                 found.append(SentenceDraft(sentence.section, sentence.text, basis))
             if found:
                 return found
+        if is_none_answer(text) or is_closing_answer(text):
+            return []  # "없어요"·"그 정도예요"류는 원문으로도 남기지 않는다
         return [
             SentenceDraft(section_for(request.kind), text, (BasisDraft(index, text),), raw=True)
         ]
