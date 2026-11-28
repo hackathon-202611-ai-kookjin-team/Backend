@@ -285,6 +285,7 @@ class HandoverQuestion:
     anchor: QuestionAnchor | None = None
     turns: list[Turn] = field(default_factory=list)
     status: QuestionStatus = QuestionStatus.PENDING
+    reask_of: str | None = None  # 원래 문장 id (reask 질문일 때)
 
     @property
     def prompt(self) -> str:

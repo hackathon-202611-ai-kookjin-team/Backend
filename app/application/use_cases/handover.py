@@ -471,6 +471,9 @@ class HandoverService:
             else:
                 drafts = summary_result or []
             answer.changes = _apply_sentences(handover, question, turn_index, drafts, today)
+            # reask 질문이면 원래 문장의 text·basis를 새 답으로 갱신한다
+            if question.reask_of is not None:
+                _revise_original_sentence(handover, question, answer.changes)
             self._repo.save(handover)
             return self._answer_result(handover, question, answer)
 
@@ -577,6 +580,78 @@ class HandoverService:
         sentence.edit(cleaned, approved=handover.approved)
         self._repo.save(handover)
         return sentence
+
+    async def reask(
+        self,
+        handover_id: str,
+        token: str | None,
+        sentence_id: str,
+        note: str,
+    ) -> HandoverQuestion:
+        """문장을 다시 묻게 한다. AI가 꼬리질문을 만들어 오늘 몫 맨 앞에 넣는다."""
+        handover = self.owner(handover_id, token)
+        sentence = handover.sentence(sentence_id)
+        today = self.today(handover)
+        # 같은 문장에 이미 열린 reask 질문이 있으면 그 질문을 돌려준다
+        existing = next(
+            (q for q in handover.questions if q.reask_of == sentence_id and q.is_open), None
+        )
+        if existing is not None:
+            return existing
+        # 그 문장의 근거 답 중 첫 번째로 InterviewRequest를 구성
+        basis = sentence.basis[0] if sentence.basis else None
+        if basis is not None:
+            basis_question = next(
+                (q for q in handover.questions if q.id == basis.question_id), None
+            )
+        else:
+            basis_question = None
+        head = sentence.text if len(sentence.text) <= 30 else sentence.text[:30] + "…"
+        note_suffix = f" ({note.strip()})" if note.strip() else ""
+        fallback_prompt = f"'{head}'에 대해 조금 더 구체적으로 들려주실 수 있을까요?{note_suffix}"
+        if basis_question is None:
+            prompt = fallback_prompt
+            quote = ""
+        else:
+            task = handover.task(basis_question.task_id)
+            request = InterviewRequest(
+                task_name=task.name if task else "",
+                kind=basis_question.kind,
+                question_prompt=basis_question.prompt,
+                turns=tuple(
+                    InterviewTurn(prompt=t.prompt, quote=t.quote, transcript=t.transcript)
+                    for t in basis_question.turns
+                    if t.transcript is not None
+                ),
+                anchor_excerpt=basis_question.anchor.excerpt if basis_question.anchor else "",
+                anchor_page_text=_anchor_page_text(handover, basis_question),
+            )
+            draft = await self._ai.follow_up.follow_up(request)
+            if (
+                draft is not None
+                and draft.quote
+                and not _follow_up_problems(request, draft.prompt, draft.quote)
+            ):
+                prompt = draft.prompt
+                quote = draft.quote
+            else:
+                prompt = fallback_prompt
+                quote = ""
+        question = _new_question(
+            handover,
+            task_id=sentence.task_id,
+            kind=QuestionKind.REASK,
+            prompt=prompt,
+            anchor=None,
+        )
+        question.reask_of = sentence_id
+        if quote:
+            question.turns[0].quote = quote
+        handover.put_first_today(question, today)
+        self._repo.save(handover)
+        if self._voice is not None:
+            self._voice.warm([question.prompt])
+        return question
 
     def audio(self, handover_id: str, token: str | None, answer_id: str) -> StoredFile:
         """녹음 듣기: 전임자는 언제나, 후임자는 승인 뒤."""
@@ -999,6 +1074,40 @@ def _apply_sentences(
         if draft.raw:
             changes.raw += 1
     return changes
+
+
+def _revise_original_sentence(
+    handover: Handover, question: HandoverQuestion, changes: DocumentChanges
+) -> None:
+    """reask 질문 답 후 원래 문장(reask_of)을 새 정리 결과로 갱신한다.
+
+    새 문장 중 첫 번째로 원래 문장의 text·raw·masked·pii_check를 갱신하고
+    basis는 기존 근거에 새 근거를 더한다. 새 문장은 제거한다.
+    근거 검사를 통과한 문장만 changes.added에 들어 있으므로 별도 검사는 불필요.
+    """
+    if not changes.added or question.reask_of is None:
+        return
+    orig = next((s for s in handover.sentences if s.id == question.reask_of), None)
+    if orig is None:
+        return
+    # 칸에 무관하게 이번 답으로 새로 생긴 문장 중 첫 번째로 갱신
+    new_sentence = next(
+        (s for s in handover.sentences if s.id in changes.added),
+        None,
+    )
+    if new_sentence is None:
+        return
+    orig.text = new_sentence.text
+    orig.raw = new_sentence.raw
+    orig.masked = new_sentence.masked
+    orig.pii_check = new_sentence.pii_check
+    orig.basis = [*orig.basis, *new_sentence.basis]
+    if handover.approved:
+        orig.changed_after_approval = True
+    # 새 문장은 제거
+    handover.sentences = [s for s in handover.sentences if s.id != new_sentence.id]
+    changes.added = [sid for sid in changes.added if sid != new_sentence.id]
+    changes.updated = [orig.id]
 
 
 def _grounded_reply(handover: Handover, reply: SuccessorReply | None) -> list[HandoverSentence]:

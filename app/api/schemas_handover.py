@@ -25,6 +25,10 @@ class PlanIn(BaseModel):
     questions_per_day: int = Field(ge=1, le=10)
 
 
+class ReaskIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
 class SkipIn(BaseModel):
     reason: Literal["later", "not_applicable"]
 
