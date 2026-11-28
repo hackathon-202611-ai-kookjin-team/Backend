@@ -287,3 +287,43 @@ class AskedOut(BaseModel):
     question: str
     status: Literal["pending", "answered"]
     asked_at: datetime | None
+
+
+# ── 말로 고치기 ──
+
+
+class VoiceEditSentenceDraftOut(BaseModel):
+    section: SectionValue
+    text: str
+
+
+class VoiceEditBeforeOut(BaseModel):
+    id: str
+    section: SectionValue
+    text: str
+
+
+class VoiceEditProposalOut(BaseModel):
+    proposal_id: str
+    task_id: str
+    instruction: str
+    before: list[VoiceEditBeforeOut]
+    after: list[VoiceEditSentenceDraftOut]
+    fallback: bool
+
+
+class VoiceEditSentenceOut(BaseModel):
+    id: str
+    task_id: str
+    section: SectionValue
+    text: str
+    edited: bool
+    original_text: str | None
+    masked: bool
+    pii_check: bool
+    changed_after_approval: bool
+
+
+class VoiceEditApplyOut(BaseModel):
+    document_changes: DocumentChangesOut
+    sentences: list[VoiceEditSentenceOut]

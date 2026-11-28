@@ -943,6 +943,16 @@ def successor_answer_problems(answer: str, sentence_texts: Sequence[str]) -> lis
     return handover_fact_problems(answer, sentence_texts, "답", "근거 문장")
 
 
+def voice_edit_problems(
+    text: str, before_texts: Sequence[str], answer_transcripts: Sequence[str]
+) -> list[str]:
+    """말로 고치기 결과 문장 하나: 사실(숫자·날짜·인용 용어·부서명·직책·직함 붙은 이름)은
+    고치기 전 문장·근거 답 전사본·고치는 말 안에 있어야 한다."""
+    return handover_fact_problems(
+        text, (*before_texts, *answer_transcripts), "고친 문장", "고치기 전 글·근거 답"
+    )
+
+
 def handover_question_problems(
     prompt: str, anchor_excerpt: str = "", page_text: str = ""
 ) -> list[str]:

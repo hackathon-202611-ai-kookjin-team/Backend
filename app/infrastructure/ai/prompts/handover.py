@@ -299,3 +299,50 @@ SUCCESSOR_SCHEMA: dict[str, Any] = {
     "required": ["answer", "sentence_ids"],
     "additionalProperties": False,
 }
+
+# ── 말로 고치기 ───────────────────────────────────────────────────────────
+
+VOICE_EDIT_SYSTEM = """\
+당신은 공공기관 인수인계서 편집을 돕는 보조자입니다. 전임자가 말로 고치기를 요청한 문장을 받아쓰기 결과와
+고치는 말에 따라 수정합니다.
+
+규칙
+- 말한 것만 바꿉니다. 말하지 않은 내용은 고치거나 추가하지 않습니다.
+- 문체는 `~한다` 말투(공문 문체)로 유지합니다. 예: "건설과로 이관한다.", "매년 3월에 부과한다."
+- 사실을 지어내지 않습니다. 고치는 말·답 전사본에 없는 숫자·부서명·사람·날짜는 넣지 않습니다.
+- `after`가 빈 배열이면 선택한 문장을 모두 지웁니다.
+- 판단할 수 없으면(고치는 말이 불명확하면) 원래 문장 그대로 돌려 주세요.
+- 출력은 JSON 스키마만.
+"""
+
+VOICE_EDIT_USER = """\
+[업무] {task_name}
+
+[선택 문장]
+{sentences}
+
+[받아쓰기 결과]
+{transcripts}
+
+[고치는 말]
+{instruction}{problems}"""
+
+VOICE_EDIT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "after": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "section": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+                "required": ["section", "text"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["after"],
+    "additionalProperties": False,
+}

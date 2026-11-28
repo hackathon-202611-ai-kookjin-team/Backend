@@ -365,6 +365,7 @@ def test_structured_output_schemas_have_no_one_of() -> None:
         prompts.FOLLOW_UP_SCHEMA,
         prompts.SUMMARY_SCHEMA,
         prompts.SUCCESSOR_SCHEMA,
+        prompts.VOICE_EDIT_SCHEMA,
     ]
     for schema in schemas:
         dumped = json.dumps(schema)

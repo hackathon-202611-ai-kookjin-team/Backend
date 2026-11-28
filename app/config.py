@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     handover_questions_timeout_sec: float = 35.0
     handover_summary_timeout_sec: float = 15.0
     handover_answer_timeout_sec: float = 15.0  # 후임자 답(지금은 대본 대역만 — 설정만 둔다)
+    handover_voice_edit_model: str = "claude-haiku-5-5"
+    handover_voice_edit_timeout: float = 8.0
 
     # 저장소: "file"이면 세션·과제·프로필·녹음·쪽 그림·프레임을 `data_dir`에 적어 서버를 다시 켜도
     # 응시가 이어진다(개발 서버 기본값). "memory"는 켤 때마다 비어 있다(테스트).

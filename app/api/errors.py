@@ -223,6 +223,12 @@ ERROR_SPECS: dict[type[Exception], ErrorSpec] = {
     handover_domain.MovedReadOnlyError: ErrorSpec(
         409, "MOVED_READ_ONLY", "발령 뒤에는 인수인계서를 바꿀 수 없어요."
     ),
+    handover_domain.ProposalNotFoundError: ErrorSpec(
+        404, "PROPOSAL_NOT_FOUND", "그 제안을 찾을 수 없어요. 화면을 새로고침해 주세요."
+    ),
+    handover_domain.ProposalStaleError: ErrorSpec(
+        409, "PROPOSAL_STALE", "제안한 뒤 문장이 바뀌었어요. 다시 고쳐 주세요."
+    ),
     handover_domain.DepartureTooSoonError: ErrorSpec(422, "DEPARTURE_TOO_SOON", "", True),
     handover_domain.NoTasksError: ErrorSpec(
         422, "NO_TASKS", "업무를 하나 이상 넣은 뒤 시작해 주세요."

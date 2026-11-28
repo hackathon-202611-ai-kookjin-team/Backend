@@ -26,6 +26,8 @@ from app.application.use_cases.handover import (
     CreateHandoverCommand,
     HandoverService,
     NewDocument,
+    VoiceEditApplyResult,
+    VoiceEditCommand,
 )
 from app.domain.handover import (
     MINUTES_PER_QUESTION,
@@ -632,3 +634,105 @@ async def successor_asked(
         )
         for item in container.handover.asked(handover_id, _token(request))
     ]
+
+
+# ── 말로 고치기 ───────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/handovers/{handover_id}/document/voice-edit",
+    response_model=s.VoiceEditProposalOut,
+    status_code=201,
+)
+async def propose_voice_edit(
+    *,
+    handover_id: str,
+    request: Request,
+    container: ContainerDep,
+    sentence_ids: Annotated[str, Form(description="JSON 문자열 배열")],
+    audio: Annotated[UploadFile | None, File()] = None,
+    device_transcript: Annotated[str | None, Form()] = None,
+    duration_sec: Annotated[float | None, Form(ge=0)] = None,
+    client_attempt_id: Annotated[str | None, Form()] = None,
+) -> s.VoiceEditProposalOut:
+    """말로 고치기 제안을 만든다. 문서는 아직 바뀌지 않는다."""
+    try:
+        ids: list[str] = json.loads(sentence_ids)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise RequestValidationError([]) from exc
+    clip = await read_audio(audio, container.settings.max_audio_bytes)
+    proposal = await container.handover.propose_voice_edit(
+        VoiceEditCommand(
+            handover_id=handover_id,
+            token=_token(request),
+            sentence_ids=ids,
+            audio=StoredFile(clip.content, clip.filename, clip.content_type) if clip else None,
+            device_transcript=device_transcript,
+            duration_sec=duration_sec,
+            client_attempt_id=client_attempt_id or None,
+        )
+    )
+    return s.VoiceEditProposalOut(
+        proposal_id=proposal.id,
+        task_id=proposal.task_id,
+        instruction=proposal.instruction,
+        before=[
+            s.VoiceEditBeforeOut(id=b.id, section=b.section.value, text=b.text)
+            for b in proposal.before
+        ],
+        after=[s.VoiceEditSentenceDraftOut(section=d.section, text=d.text) for d in proposal.after],
+        fallback=proposal.fallback,
+    )
+
+
+@router.post(
+    "/handovers/{handover_id}/document/voice-edit/{proposal_id}/apply",
+    response_model=s.VoiceEditApplyOut,
+)
+async def apply_voice_edit(
+    handover_id: str,
+    proposal_id: str,
+    request: Request,
+    container: ContainerDep,
+) -> s.VoiceEditApplyOut:
+    """말로 고치기 제안을 반영한다."""
+    result: VoiceEditApplyResult = await container.handover.apply_voice_edit(
+        handover_id, _token(request), proposal_id
+    )
+    return s.VoiceEditApplyOut(
+        document_changes=s.DocumentChangesOut(
+            task_id=result.document_changes.task_id,
+            added=result.document_changes.added,
+            updated=result.document_changes.updated,
+            dropped=0,
+            raw=0,
+        ),
+        sentences=[
+            s.VoiceEditSentenceOut(
+                id=sent.id,
+                task_id=sent.task_id,
+                section=sent.section.value,
+                text=sent.text,
+                edited=sent.edited,
+                original_text=sent.original_text,
+                masked=sent.masked,
+                pii_check=sent.pii_check,
+                changed_after_approval=sent.changed_after_approval,
+            )
+            for sent in result.sentences
+        ],
+    )
+
+
+@router.delete(
+    "/handovers/{handover_id}/document/voice-edit/{proposal_id}",
+    status_code=204,
+)
+async def discard_voice_edit(
+    handover_id: str,
+    proposal_id: str,
+    request: Request,
+    container: ContainerDep,
+) -> None:
+    """말로 고치기 제안을 버린다."""
+    container.handover.discard_voice_edit(handover_id, _token(request), proposal_id)

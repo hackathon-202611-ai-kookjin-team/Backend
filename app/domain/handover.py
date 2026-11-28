@@ -400,6 +400,38 @@ class HandoverSentence:
             self.changed_after_approval = True
 
 
+@dataclass(slots=True)
+class VoiceEditSentenceDraft:
+    """말로 고치기 AI가 제안한 문장(section·text만; 근거·id는 반영 단계에서 붙인다)."""
+
+    section: str
+    text: str
+
+
+@dataclass(slots=True)
+class VoiceEditProposal:
+    """말로 고치기 제안(POST voice-edit 응답). `applied`가 True이면 이미 반영됐다."""
+
+    id: str = ""
+    task_id: str = ""
+    instruction: str = ""  # 받아쓰기 결과
+    sentence_ids: list[str] = field(default_factory=list)  # 선택한 문장 ids
+    before: list[HandoverSentence] = field(default_factory=list)  # 선택 당시 스냅샷
+    after: list[VoiceEditSentenceDraft] = field(default_factory=list)
+    fallback: bool = False
+    audio_id: str | None = None  # 저장된 녹음 id
+    created_at: datetime | None = None
+    applied: bool = False
+
+
+class ProposalNotFoundError(DomainError):
+    """말로 고치기 제안이 없다."""
+
+
+class ProposalStaleError(DomainError):
+    """제안 뒤 선택 문장이 바뀌거나 지워졌다."""
+
+
 class AskStatus(StrEnum):
     ANSWERED = "answered"
     FORWARDED = "forwarded"
@@ -449,6 +481,7 @@ class Handover:
     answers: list[HandoverAnswer] = field(default_factory=list)
     sentences: list[HandoverSentence] = field(default_factory=list)
     asks: list[SuccessorAsk] = field(default_factory=list)
+    voice_edit_proposals: list[VoiceEditProposal] = field(default_factory=list)
     approved_at: datetime | None = None
     next_numbers: dict[str, int] = field(default_factory=dict)
     version: int = 0
@@ -514,6 +547,12 @@ class Handover:
 
     def answer(self, answer_id: str) -> HandoverAnswer | None:
         return next((a for a in self.answers if a.id == answer_id), None)
+
+    def voice_edit_proposal(self, proposal_id: str) -> VoiceEditProposal:
+        for p in self.voice_edit_proposals:
+            if p.id == proposal_id:
+                return p
+        raise ProposalNotFoundError(f"제안 {proposal_id}가 없습니다")
 
     def queue(self) -> list[HandoverQuestion]:
         """날짜순, 같은 날 안에서는 순서대로."""

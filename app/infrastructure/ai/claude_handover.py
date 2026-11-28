@@ -30,9 +30,11 @@ from app.domain.handover import (
     MAX_FOLLOW_UPS,
     DocumentKind,
     HandoverDocument,
+    HandoverSentence,
     HandoverTask,
     QuestionKind,
     Section,
+    VoiceEditSentenceDraft,
     is_none_answer,
 )
 from app.infrastructure.ai.claude_client import ClaudeJsonClient
@@ -555,3 +557,64 @@ class ClaudeSuccessorAnswerer:
             logger.info("넘겨줘 후임자 답: 근거 문장 id가 하나도 맞지 않아 넘김")
             return None
         return SuccessorReply(answer=str(raw_answer), sentence_ids=valid_ids)
+
+
+# ── 말로 고치기 ───────────────────────────────────────────────────────────
+
+
+class ClaudeVoiceEditor:
+    """`HandoverVoiceEditor` 구현. 선택 문장을 고치는 말에 따라 다시 쓴다.
+
+    `rewrite`는 AI가 `after` 목록을 돌려 주며, Section 값이 맞지 않으면 원래 첫 번째 문장의 section을 쓴다."""
+
+    def __init__(
+        self, client: ClaudeJsonClient, *, model: str, timeout_sec: float | None = None
+    ) -> None:
+        self._client = client
+        self._model = model
+        self._timeout = timeout_sec
+
+    async def rewrite(
+        self,
+        task_name: str,
+        sentences: list[HandoverSentence],
+        answer_transcripts: list[str],
+        instruction: str,
+    ) -> list[VoiceEditSentenceDraft] | None:
+        sentence_lines = "\n".join(f"[id={s.id}] ({s.section.value}) {s.text}" for s in sentences)
+        transcripts_text = "\n".join(f"- {t}" for t in answer_transcripts)
+        data = await self._client.complete_json(
+            model=self._model,
+            system=prompts.VOICE_EDIT_SYSTEM,
+            user=prompts.VOICE_EDIT_USER.format(
+                task_name=task_name,
+                sentences=sentence_lines,
+                transcripts=transcripts_text or "(없음)",
+                instruction=instruction,
+                problems="",
+            ),
+            schema=prompts.VOICE_EDIT_SCHEMA,
+            max_tokens=1_000,
+            effort="low",
+            timeout_sec=self._timeout,
+            purpose="넘겨줘 말로 고치기",
+            fast=True,
+        )
+        raw_after = data.get("after")
+        if not isinstance(raw_after, list):
+            return None
+        result: list[VoiceEditSentenceDraft] = []
+        for item in raw_after:
+            if not isinstance(item, dict):
+                continue
+            section_str = str(item.get("section", "")).strip()
+            text = " ".join(str(item.get("text", "")).split())
+            # section 값이 맞지 않으면 원래 첫 번째 문장의 section 사용
+            try:
+                Section(section_str)
+            except ValueError:
+                section_str = sentences[0].section.value if sentences else "procedure"
+            result.append(VoiceEditSentenceDraft(section=section_str, text=text))
+        if not result:
+            return None
+        return result

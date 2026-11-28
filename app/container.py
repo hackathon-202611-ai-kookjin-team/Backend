@@ -94,6 +94,7 @@ from app.infrastructure.ai.claude_handover import (
     ClaudeQuestionWriter,
     ClaudeSuccessorAnswerer,
     ClaudeTaskExtractor,
+    ClaudeVoiceEditor,
 )
 from app.infrastructure.ai.claude_handwriting import ClaudeHandwritingReader
 from app.infrastructure.ai.claude_questions import ClaudeQuestionGenerator
@@ -113,6 +114,8 @@ from app.infrastructure.ai.handover_fallback import (
     FallbackQuestionWriter,
     FallbackSuccessorAnswerer,
     FallbackTaskExtractor,
+    FallbackVoiceEditor,
+    ScriptedVoiceEditor,
 )
 from app.infrastructure.ai.openai_stt import OpenAISpeechTranscriber
 from app.infrastructure.ai.openai_tts import OpenAISpeechSynthesizer
@@ -534,6 +537,11 @@ def _live_handover_ai(
             scripted.successor,
             timeout_sec=settings.handover_answer_timeout_sec,
             validate=successor_answer_problems,  # 근거 검사: 걸리면 한 번 다시, 또 걸리면 대역
+        ),
+        voice_editor=FallbackVoiceEditor(
+            ClaudeVoiceEditor(claude, model=settings.handover_voice_edit_model),
+            ScriptedVoiceEditor(),
+            timeout_sec=settings.handover_voice_edit_timeout,
         ),
     )
 
