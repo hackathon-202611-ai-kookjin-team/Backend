@@ -67,3 +67,15 @@ async def test_node_engine_produces_valid_hwpx() -> None:
             assert "발령일" in xml_text, "발령일이 XML에 없습니다"
             assert "업무" in xml_text, "표 머리 '업무'가 XML에 없습니다"
             assert "협의할 사람" in xml_text, "칸 이름 '협의할 사람'이 XML에 없습니다"
+            for expected in (
+                "인계자",
+                "인수자",
+                "업무 현황",
+                "업무별 인수인계 사항",
+                "절차 문장입니다.",
+                "(아직 답 없음)",
+                "초안 — 전임자 승인 전",
+                "위와 같이 인계인수합니다",
+                "서명(인)",
+            ):
+                assert expected in xml_text, f"'{expected}'가 XML에 없습니다"
